@@ -73,3 +73,27 @@ def test_webhook_signature():
     assert not webhooks_sig.verify(secret, body + b" ", header, tolerance=300)
     old = webhooks_sig.sign(secret, body, ts - 1000)
     assert not webhooks_sig.verify(secret, body, old, tolerance=300)
+
+
+def _keys() -> dict:
+    import base64
+    import os
+    return {n: base64.urlsafe_b64encode(os.urandom(32)).decode()
+            for n in ("master_key", "api_key_pepper", "token_secret", "otp_key")}
+
+
+def test_settings_require_explicit_env(monkeypatch):
+    """Audit V7: a missing VERIQ_ENV must not silently mean 'development'."""
+    import pydantic
+
+    from veriq.config import Settings
+    monkeypatch.delenv("VERIQ_ENV", raising=False)
+    with pytest.raises(pydantic.ValidationError):
+        Settings(_env_file=None, **_keys())
+
+
+def test_production_refuses_sqlite(monkeypatch):
+    from veriq.config import Settings
+    monkeypatch.delenv("VERIQ_DATABASE_URL", raising=False)
+    with pytest.raises(ValueError, match="sqlite"):
+        Settings(_env_file=None, env="production", sms_provider="eskiz", **_keys())

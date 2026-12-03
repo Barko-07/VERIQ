@@ -4,7 +4,7 @@ import base64
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 API_ROOT = Path(__file__).resolve().parent.parent
@@ -23,7 +23,9 @@ def _b64key(v: str, name: str) -> bytes:
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="VERIQ_", env_file=".env", extra="ignore")
 
-    env: str = "development"  # development | production
+    # Required, no default (audit V7): a forgotten VERIQ_ENV must not silently turn off the
+    # production protections (Secure cookie, HSTS, SSRF check, no console SMS, no /docs).
+    env: str = Field(..., description="development | production | test")
     database_url: str = f"sqlite+aiosqlite:///{(API_ROOT / 'veriq-dev.db').as_posix()}"
     storage_dir: Path = API_ROOT / "storage"
     models_dir: Path = API_ROOT / "models"
@@ -56,6 +58,12 @@ class Settings(BaseSettings):
         if v not in ("development", "production", "test"):
             raise ValueError("env must be development | production | test")
         return v
+
+    @model_validator(mode="after")
+    def _production_db(self) -> "Settings":
+        if self.env == "production" and self.database_url.startswith("sqlite"):
+            raise ValueError("production must not run on sqlite: set VERIQ_DATABASE_URL to Postgres")
+        return self
 
     @property
     def master_key_bytes(self) -> bytes:
