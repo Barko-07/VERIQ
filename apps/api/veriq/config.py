@@ -40,7 +40,10 @@ class Settings(BaseSettings):
     console_origin: str = "http://localhost:3001"
     session_ttl_minutes: int = 60
     console_session_hours: int = 8
-    retention_days: int = 30
+    retention_days: int = 30  # images
+    # Personal data in the database (name, document data, phone, reviewer note) of finished
+    # sessions. Defaults to retention_days. Integrators keep their own copy for AML duties.
+    pii_retention_days: int | None = None
     max_upload_mb: int = 10
 
     sms_provider: str = "console"  # console | eskiz

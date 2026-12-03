@@ -12,6 +12,8 @@ from sqlalchemy import select
 from ..models import VerificationSession, WebhookEndpoint, utcnow
 from ..security import keys, netcheck, tokens
 from ..services import audit, events, vault
+from ..services.erasure import erase_session
+from ..services.storage import LocalStorage
 from .common import session_detail, session_out
 from .deps import DB, ApiCtx, SettingsDep
 from .schemas import SessionCreate, SessionCreated, SessionDetail, SessionOut, WebhookCreate
@@ -133,6 +135,19 @@ async def cancel_session(session_id: uuid.UUID, ctx: ApiCtx, db: DB) -> SessionO
     await events.emit(db, s, "verification.canceled")
     await db.commit()
     return session_out(s)
+
+
+@router.delete("/verification-sessions/{session_id}/data", status_code=204)
+async def erase_session_data(session_id: uuid.UUID, ctx: ApiCtx, db: DB, settings: SettingsDep) -> None:
+    """Delete the images and personal data of a session (erasure request, audit V9).
+    The decision, reason codes and scores stay, so the integrator's records remain consistent."""
+    s = await _get_owned(db, ctx, session_id)
+    if s.status == "processing":
+        raise HTTPException(409, "session_processing")
+    images = await erase_session(db, s, LocalStorage(settings.storage_dir))
+    await audit.record(db, actor=ctx.actor, action="session.data_erased", tenant_id=ctx.tenant.id,
+                       target=str(s.id), data={"images": images})
+    await db.commit()
 
 
 @router.post("/webhook-endpoints", status_code=201)

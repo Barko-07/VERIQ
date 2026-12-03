@@ -11,12 +11,13 @@ import signal
 import uuid
 from datetime import timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, or_, select, update
 
 from . import db
 from .config import get_settings
-from .models import Artifact, VerificationSession, utcnow
+from .models import Artifact, Job, VerificationSession, utcnow
 from .services import events, jobs, pipeline
+from .services.erasure import FINISHED, PII_FIELDS
 from .services.storage import LocalStorage
 
 log = logging.getLogger("veriq.worker")
@@ -72,9 +73,22 @@ async def housekeeping() -> None:
         for a in old:
             storage.delete(a.storage_key)
             a.deleted_at = now
+        # Personal data of finished sessions (audit V9); sessions still in review keep theirs.
+        pii_cutoff = now - timedelta(days=settings.pii_retention_days or settings.retention_days)
+        purged = await session.execute(
+            update(VerificationSession)
+            .where(
+                VerificationSession.status.in_(FINISHED),
+                func.coalesce(VerificationSession.completed_at, VerificationSession.created_at) < pii_cutoff,
+                or_(*(getattr(VerificationSession, f).is_not(None) for f in PII_FIELDS)),
+            )
+            .values(**PII_FIELDS)
+        )
+        # Finished jobs carry event payloads (external_ref); nobody reads them after delivery.
+        await session.execute(delete(Job).where(Job.status.in_(("done", "failed")), Job.created_at < pii_cutoff))
         await session.commit()
-        if old:
-            log.info("retention: deleted %d artifacts", len(old))
+        if old or purged.rowcount:
+            log.info("retention: deleted %d artifacts, purged personal data of %d sessions", len(old), purged.rowcount)
 
 
 async def main() -> None:
