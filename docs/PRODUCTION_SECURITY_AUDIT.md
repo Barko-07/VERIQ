@@ -4,6 +4,19 @@
 > Audience: the Anjir Pay backend team, compliance, and whoever signs off on a live launch.
 > Type: audit only. No code was changed.
 
+## 0. Fix status (updated 2026-12-03)
+
+| ID | Status | Commit | Proof (test seen failing first) |
+|---|---|---|---|
+| V1 | **Fixed (partly, see note)** | `392fe40` | `test_back_side_rejected_unless_document_is_two_sided`, `test_switching_to_passport_drops_stored_back_side`, `test_read_passport_uses_front_mrz_only`, `test_read_id_card_checks_front_against_mrz`, `test_front_back_mismatch_goes_to_review`, `test_front_matches_mrz_tolerates_ocr_lookalikes` |
+| V7 | Fixed | `26544cf` | `test_settings_require_explicit_env`, `test_production_refuses_sqlite` |
+| V3 | Fixed | `5844050` | `test_otp_attempt_limit_holds_under_concurrency` (before: 28 of 30 guesses evaluated), `test_otp_send_cooldown_holds_under_concurrency` (before: 10 of 10 sends), `test_otp_resend_allowed_after_cooldown` |
+| V4 | Fixed | `2389c7e` | `test_concurrent_reviews_record_one_decision` (before: both reviewers got 200) |
+| V6 | Fixed | `79ea8b9` | `test_rejects_huge_pixel_count_before_decoding`, `test_upload_decodes_off_the_event_loop` |
+| others | Open | | |
+
+**V1 note.** The front check looks for the MRZ document number or PINFL anywhere in the OCR text of the front. It has been tested with stubs, not on real Uzbek ID cards. If OCR misses the printed number on a genuine card, the session goes to review (`document_sides_mismatch`): that costs reviewer time, never a wrong approval. Measure the rate on real cards before relying on it, and still keep live auto-approval off until V2 is fixed.
+
 ## 1. Verdict
 
 **VERIQ is not ready for production use with real customers.**
