@@ -7,7 +7,7 @@ from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from ..models import ApiKey, Artifact, StaffUser, VerificationSession, WebhookEndpoint, utcnow
 from ..security import keys, netcheck, tokens
@@ -123,9 +123,19 @@ async def review(session_id: uuid.UUID, body: ReviewIn, ctx: StaffCtx, db: DB) -
     s = await _owned(db, ctx, session_id)
     if s.status != "review":
         raise HTTPException(409, f"session_{s.status}")
-    s.status = s.decision = body.decision
-    s.review_note, s.reviewed_by, s.reviewed_at = body.note or None, ctx.user.id, utcnow()
-    s.completed_at = utcnow()
+    now = utcnow()
+    # Compare-and-set (audit V4): only one reviewer can move the session out of "review".
+    res = await db.execute(
+        update(VerificationSession)
+        .where(VerificationSession.id == s.id, VerificationSession.status == "review")
+        .values(status=body.decision, decision=body.decision, review_note=body.note or None,
+                reviewed_by=ctx.user.id, reviewed_at=now, completed_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if res.rowcount != 1:
+        await db.rollback()
+        raise HTTPException(409, "session_already_decided")
+    await db.refresh(s)
     await audit.record(db, actor=ctx.actor, action="console.session_reviewed", tenant_id=ctx.tenant.id,
                        target=str(s.id), data={"decision": body.decision})
     await events.emit(db, s, "verification.completed")

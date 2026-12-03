@@ -396,3 +396,30 @@ async def test_otp_resend_allowed_after_cooldown(app_client, tenant):
         row.otp_last_sent_at = utcnow() - timedelta(seconds=61)
         await dbs.commit()
     assert (await c.post("/client/phone/send", json={"phone": "+998901234567"}, headers=h)).status_code == 200
+
+
+async def test_concurrent_reviews_record_one_decision(app_client, tenant):
+    """Audit V4: two reviewers deciding at once must not both win (opposite webhooks)."""
+    import asyncio
+
+    from sqlalchemy import select
+
+    from veriq import db
+    from veriq.models import Job
+
+    c = app_client
+    s = await create_session(c, tenant["test"])
+    await complete_flow(c, s["client_token"])
+    await process_one()  # -> review
+    h = await login(c, tenant["email"])
+    async with db.sessionmaker()() as dbs:
+        before = len((await dbs.execute(select(Job).where(Job.kind == "deliver_webhook"))).scalars().all())
+    await c.post("/console/webhooks", json={"url": "http://hooks.example.com/v", "env": "test"}, headers=h)
+    rs = await asyncio.gather(
+        c.post(f"/console/sessions/{s['id']}/review", json={"decision": "approved"}, headers=h),
+        c.post(f"/console/sessions/{s['id']}/review", json={"decision": "declined"}, headers=h),
+    )
+    assert sorted(r.status_code for r in rs) == [200, 409], [r.status_code for r in rs]
+    async with db.sessionmaker()() as dbs:
+        after = len((await dbs.execute(select(Job).where(Job.kind == "deliver_webhook"))).scalars().all())
+    assert after - before == 1
