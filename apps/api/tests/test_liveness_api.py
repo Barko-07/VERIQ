@@ -164,7 +164,7 @@ async def test_selfie_swapped_during_evaluation_does_not_count(app_client, tenan
 
     from .test_pipeline_fraud import good_mrz
 
-    monkeypatch.setattr(pipeline, "_read", lambda images, declared: (good_mrz(), FaceResult(True, 1, 0.8)))
+    monkeypatch.setattr(pipeline, "_read", lambda images, declared: (good_mrz(), FaceResult(True, 1, 0.8), None))
     s = await create_session(app_client, tenant["test"], external_ref="swap")
     tok = s["client_token"]
     h = auth(tok)
@@ -218,7 +218,7 @@ async def test_plain_selfie_keeps_a_failed_result(app_client, tenant, liveness_o
 
     from .test_pipeline_fraud import good_mrz
 
-    monkeypatch.setattr(pipeline, "_read", lambda images, declared: (good_mrz(), FaceResult(True, 1, 0.8)))
+    monkeypatch.setattr(pipeline, "_read", lambda images, declared: (good_mrz(), FaceResult(True, 1, 0.8), None))
     liveness_on.status = "failed"
     s = await create_session(app_client, tenant["test"], external_ref="wipe")
     tok = s["client_token"]

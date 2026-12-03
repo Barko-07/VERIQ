@@ -30,8 +30,8 @@ def good_mrz(**kw) -> MRZResult:
 
 @pytest.fixture
 def stub_read(monkeypatch):
-    box = {"mrz": good_mrz()}
-    monkeypatch.setattr(pipeline, "_read", lambda images, declared: (box["mrz"], FaceResult(True, 1, 0.8)))
+    box = {"mrz": good_mrz(), "sides": None}
+    monkeypatch.setattr(pipeline, "_read", lambda images, declared: (box["mrz"], FaceResult(True, 1, 0.8), box["sides"]))
     return box
 
 
@@ -140,3 +140,59 @@ async def test_reuse_flagged_when_external_ref_missing(app_client, tenant, stub_
     assert first["status"] == "approved"
     second = await run_flow(app_client, tenant["test"], external_ref=None)
     assert "document_used_by_other_user" in second["reasons"]
+
+
+async def test_front_back_mismatch_goes_to_review(app_client, tenant, stub_read, liveness_on):
+    """Audit V1: the back's MRZ must belong to the card whose front face was matched."""
+    stub_read["sides"] = False
+    body = await run_flow(app_client, tenant["test"])  # test mode: auto-approve is on
+    assert body["status"] == "review"
+    assert "document_sides_mismatch" in body["reasons"]
+
+
+def _jpeg_bytes():
+    from .test_api import jpeg
+    return jpeg()
+
+
+def test_read_passport_uses_front_mrz_only(monkeypatch):
+    """Audit V1: a back image must never supply the MRZ of a single-sided document."""
+    seen = {}
+
+    def fake_analyze(imgs):
+        seen["n"] = len(imgs)
+        from veriq.services.document import DocumentResult
+        return DocumentResult(None)
+
+    class Eng:
+        def compare(self, a, b):
+            return FaceResult(True, 1, 0.9)
+
+    monkeypatch.setattr(pipeline, "analyze_document", fake_analyze)
+    monkeypatch.setattr(pipeline, "get_face_engine", lambda d: Eng())
+    imgs = {"document_front": _jpeg_bytes(), "document_back": _jpeg_bytes(), "selfie": _jpeg_bytes()}
+    m, face, sides = pipeline._read(imgs, "passport")
+    assert seen["n"] == 1 and sides is None
+
+
+def test_read_id_card_checks_front_against_mrz(monkeypatch):
+    calls = {}
+
+    def fake_analyze(imgs):
+        from veriq.services.document import DocumentResult
+        return DocumentResult(good_mrz(document_type="I", document_number="AD1234567"))
+
+    class Eng:
+        def compare(self, a, b):
+            return FaceResult(True, 1, 0.9)
+
+    def fake_match(front, m):
+        calls["number"] = m.document_number
+        return False
+
+    monkeypatch.setattr(pipeline, "analyze_document", fake_analyze)
+    monkeypatch.setattr(pipeline, "get_face_engine", lambda d: Eng())
+    monkeypatch.setattr(pipeline, "front_matches_mrz", fake_match)
+    imgs = {"document_front": _jpeg_bytes(), "document_back": _jpeg_bytes(), "selfie": _jpeg_bytes()}
+    _, _, sides = pipeline._read(imgs, "id_card")
+    assert sides is False and calls["number"] == "AD1234567"

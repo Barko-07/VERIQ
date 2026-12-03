@@ -116,6 +116,46 @@ def read_mrz(img_bgr: np.ndarray, budget_s: float = DEFAULT_BUDGET_S) -> MRZResu
     return best
 
 
+# OCR look-alikes folded together before comparing printed text with the MRZ.
+_FOLD = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "S": "5", "B": "8", "Z": "2"})
+
+
+def _fold(s: str) -> str:
+    return "".join(c for c in s.upper() if c.isalnum()).translate(_FOLD)
+
+
+def _all_text(img: np.ndarray) -> str:
+    """Every piece of text OCR finds on the image, folded into one comparable string."""
+    h, w = img.shape[:2]
+    s = MAX_SIDE / max(h, w)
+    if s < 1:
+        img = cv2.resize(img, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
+    with _lock:
+        out, _ = _engine()(img)
+    return _fold("".join(text for _box, text, _score in out or []))
+
+
+def front_matches_mrz(front: np.ndarray, m: MRZResult, budget_s: float = DEFAULT_BUDGET_S) -> bool:
+    """Two-sided cards: is the MRZ (read from the back) printed on this front?
+
+    The front of Uzbek ID cards shows the document number and the PINFL. Finding either one
+    ties the back's identity data to the front whose face is matched; without this a
+    fraudster could pair their own front with someone else's back.
+    """
+    needles = [n for n in (m.document_number, m.personal_number) if n and len(n.strip("<")) >= 7]
+    needles = [_fold(n.strip("<")) for n in needles]
+    if not needles:
+        return False
+    t0 = time.monotonic()
+    for rot in (None, cv2.ROTATE_180, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+        if rot is not None and time.monotonic() - t0 > budget_s:
+            break
+        text = _all_text(front if rot is None else cv2.rotate(front, rot))
+        if any(n in text for n in needles):
+            return True
+    return False
+
+
 def analyze_document(images: list[np.ndarray]) -> DocumentResult:
     """images: back side first (ID cards carry the MRZ on the back), then front."""
     best: MRZResult | None = None

@@ -166,3 +166,22 @@ def test_read_mrz_respects_time_budget(monkeypatch):
     monkeypatch.setattr(document, "_ocr_lines", slow_ocr)
     document.read_mrz(np.zeros((400, 600, 3), np.uint8), budget_s=0.5)
     assert len(calls) < 4  # stopped trying rotations once the budget was spent
+
+
+def test_front_matches_mrz_tolerates_ocr_lookalikes(monkeypatch):
+    """Audit V1: the front's printed number ties the back's MRZ to it; O/0 and I/1 misreads still match."""
+    import numpy as np
+
+    from veriq.mrz import MRZResult
+    from veriq.services import document
+
+    m = MRZResult(format="TD1", document_type="I", issuing_country="UZB", surname="X", given_names="Y",
+                  document_number="AD1234567", nationality="UZB", birth_date=None, sex="M",
+                  expiry_date=None, personal_number="31507951234567", raw=[], checks={})
+    img = np.zeros((400, 600, 3), dtype=np.uint8)
+    monkeypatch.setattr(document, "_all_text", lambda im: document._fold("ID KARTA No AD 12345G7 ... O1234"))
+    assert document.front_matches_mrz(img, m) is False  # G is not a 6
+    monkeypatch.setattr(document, "_all_text", lambda im: document._fold("SHAXS GUVOHNOMASI A0 I234567"))
+    assert document.front_matches_mrz(img, m) is True
+    monkeypatch.setattr(document, "_all_text", lambda im: document._fold("JSHSHIR 3150795I234567"))
+    assert document.front_matches_mrz(img, m) is True

@@ -323,3 +323,27 @@ async def test_webhooks_only_receive_events_from_their_own_mode(app_client, tena
     # each key only sees the endpoints of its own mode
     listed = (await c.get("/v1/webhook-endpoints", headers=auth(tenant["live"]))).json()
     assert [e["id"] for e in listed] == [live_hook["id"]]
+
+
+async def test_back_side_rejected_unless_document_is_two_sided(app_client, tenant):
+    """Audit V1: a passport (or no type yet) has no back; accepting one lets a second
+    document's MRZ ride along with the first document's face."""
+    c = app_client
+    s = await create_session(c, tenant["test"])
+    h = auth(s["client_token"])
+    back = {"file": ("b.jpg", jpeg(), "image/jpeg")}
+    assert (await c.post("/client/document?side=back", files=back, headers=h)).status_code == 422
+    await c.post("/client/document-type", json={"type": "passport"}, headers=h)
+    assert (await c.post("/client/document?side=back", files=back, headers=h)).status_code == 422
+
+
+async def test_switching_to_passport_drops_stored_back_side(app_client, tenant):
+    c = app_client
+    s = await create_session(c, tenant["test"])
+    h = auth(s["client_token"])
+    await c.post("/client/document-type", json={"type": "id_card"}, headers=h)
+    r = await c.post("/client/document?side=back", files={"file": ("b.jpg", jpeg(), "image/jpeg")}, headers=h)
+    assert r.status_code == 200
+    await c.post("/client/document-type", json={"type": "passport"}, headers=h)
+    st = (await c.get("/client/session", headers=h)).json()
+    assert st["steps"]["document_back"] is False

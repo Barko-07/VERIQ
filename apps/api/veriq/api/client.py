@@ -102,10 +102,16 @@ async def _store_bytes(ctx, db, settings, kind: str, clean: bytes) -> dict:  # n
 
 
 @router.post("/document-type")
-async def set_document_type(body: DocumentTypeIn, ctx: ClientCtx, db: DB) -> dict:
+async def set_document_type(body: DocumentTypeIn, ctx: ClientCtx, db: DB, settings: SettingsDep) -> dict:
     s = require_editable(ctx)
     s.document_type = body.type
     s.status = "in_progress"
+    if body.type not in BACK_REQUIRED:
+        # A back stored for an earlier choice must not supply the MRZ now (audit V1).
+        back = (await _artifacts(db, s)).get("document_back")
+        if back:
+            LocalStorage(settings.storage_dir).delete(back.storage_key)
+            back.deleted_at = utcnow()
     await db.commit()
     return {"document_type": s.document_type, "back_required": s.document_type in BACK_REQUIRED}
 
@@ -114,6 +120,8 @@ async def set_document_type(body: DocumentTypeIn, ctx: ClientCtx, db: DB) -> dic
 async def upload_document(
     ctx: ClientCtx, db: DB, settings: SettingsDep, file: UploadFile, side: Literal["front", "back"] = "front"
 ) -> dict:
+    if side == "back" and ctx.session.document_type not in BACK_REQUIRED:
+        raise HTTPException(422, "back_side_not_expected")
     return await _store(ctx, db, settings, f"document_{side}", file)
 
 

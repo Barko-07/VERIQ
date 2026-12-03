@@ -18,7 +18,8 @@ from . import audit, events, vault
 from .autoapprove import auto_approve_enabled
 from .decision import Decision, DecisionInput, decide
 from .doc_checks import document_fingerprint, mrz_logic_checks, pinfl_checks
-from .document import analyze_document
+from ..api.schemas import BACK_REQUIRED
+from .document import analyze_document, front_matches_mrz
 from .face import FaceResult, get_face_engine
 from .images import to_bgr
 from .liveness import bound_status
@@ -27,14 +28,21 @@ from .storage import LocalStorage
 log = logging.getLogger("veriq.pipeline")
 
 
-def _read(images: dict[str, bytes], declared_type: str | None) -> tuple[MRZResult | None, FaceResult]:
-    """The slow, CPU-bound part: OCR the document and compare faces. Runs in a thread."""
+def _read(images: dict[str, bytes], declared_type: str | None) -> tuple[MRZResult | None, FaceResult, bool | None]:
+    """The slow, CPU-bound part: OCR the document and compare faces. Runs in a thread.
+
+    Returns (mrz, face, sides_match). sides_match is None for single-sided documents, else
+    whether the front shows the number or PINFL from the MRZ (audit V1).
+    """
     settings = get_settings()
     bgr = {k: to_bgr(v) for k, v in images.items()}
-    doc_imgs = [bgr[k] for k in ("document_back", "document_front") if k in bgr]
+    two_sided = declared_type in BACK_REQUIRED
+    # A passport carries photo and MRZ on one page: never take the MRZ from another image.
+    doc_imgs = [bgr[k] for k in (("document_back", "document_front") if two_sided else ("document_front",)) if k in bgr]
     doc = analyze_document(doc_imgs)
+    sides = front_matches_mrz(bgr["document_front"], doc.mrz) if two_sided and doc.mrz else None
     face = get_face_engine(settings.models_dir).compare(bgr["document_front"], bgr["selfie"])
-    return doc.mrz, face
+    return doc.mrz, face, sides
 
 
 def _liveness_status(s: VerificationSession, selfie_sha256: str | None) -> tuple[str, dict]:
@@ -91,9 +99,11 @@ async def process_session(db: AsyncSession, session_id: uuid.UUID) -> None:
         if a.kind == "selfie":
             selfie_sha256 = a.sha256
 
-    m, face = await asyncio.to_thread(_read, images, s.document_type)
+    m, face, sides_match = await asyncio.to_thread(_read, images, s.document_type)
     liveness, live_result = _liveness_status(s, selfie_sha256)
     fraud = await _fraud_reasons(db, s, m)
+    if sides_match is False:
+        fraud.append("document_sides_mismatch")
 
     d = decide(
         DecisionInput(
