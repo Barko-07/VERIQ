@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from ..models import Artifact, VerificationSession, as_utc, utcnow
 from ..security import otp
@@ -275,6 +275,23 @@ async def send_otp(body: PhoneSend, ctx: ClientCtx, db: DB, settings: SettingsDe
     sandbox = s.env == "test"
     if not sandbox and not phone_limiter.allow(body.phone):
         raise HTTPException(429, "phone_rate_limited")
+    # Claim the send slot atomically before sending (audit V3): checking the counters in
+    # Python let parallel requests all pass the cooldown and the send limit.
+    slot = await db.execute(
+        update(VerificationSession)
+        .where(
+            VerificationSession.id == s.id,
+            VerificationSession.otp_sends < OTP_MAX_SENDS,
+            or_(VerificationSession.otp_last_sent_at.is_(None),
+                VerificationSession.otp_last_sent_at < now - OTP_RESEND_COOLDOWN),
+        )
+        .values(otp_sends=VerificationSession.otp_sends + 1, otp_last_sent_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+    if slot.rowcount != 1:
+        raise HTTPException(429, "otp_cooldown")
+    await db.refresh(s)
     code = SANDBOX_OTP if sandbox else otp.generate_code()
     if not sandbox:
         try:
@@ -285,8 +302,7 @@ async def send_otp(body: PhoneSend, ctx: ClientCtx, db: DB, settings: SettingsDe
     s.phone_enc = vault.seal(ctx.tenant, body.phone.encode(), f"phone:{s.id}")
     s.phone_verified_at = None
     s.otp_hash = otp.hash_code(code, key=settings.otp_key_bytes, context=str(s.id))
-    s.otp_expires_at, s.otp_last_sent_at = now + OTP_TTL, now
-    s.otp_sends += 1
+    s.otp_expires_at = now + OTP_TTL
     s.otp_attempts = 0
     s.status = "in_progress"
     await db.commit()
@@ -298,14 +314,30 @@ async def verify_otp(body: PhoneVerify, ctx: ClientCtx, db: DB, settings: Settin
     s = require_editable(ctx)
     if not s.otp_hash or not s.otp_expires_at or as_utc(s.otp_expires_at) < utcnow():
         raise HTTPException(400, "otp_expired")
-    if s.otp_attempts >= OTP_MAX_ATTEMPTS:
-        raise HTTPException(429, "otp_attempts_exceeded")
-    s.otp_attempts += 1
-    if not otp.verify_code(body.code, s.otp_hash, key=settings.otp_key_bytes, context=str(s.id)):
-        await db.commit()
-        raise HTTPException(400, "otp_invalid")
-    s.phone_verified_at, s.otp_hash = utcnow(), None
+    digest = s.otp_hash
+    # Take one attempt atomically (audit V3): a read-then-write counter let parallel guesses
+    # all see attempts=0. The row only matches while attempts remain for this same code.
+    taken = await db.execute(
+        update(VerificationSession)
+        .where(VerificationSession.id == s.id, VerificationSession.otp_hash == digest,
+               VerificationSession.otp_attempts < OTP_MAX_ATTEMPTS)
+        .values(otp_attempts=VerificationSession.otp_attempts + 1)
+        .execution_options(synchronize_session=False)
+    )
     await db.commit()
+    if taken.rowcount != 1:
+        raise HTTPException(429, "otp_attempts_exceeded")
+    if not otp.verify_code(body.code, digest, key=settings.otp_key_bytes, context=str(s.id)):
+        raise HTTPException(400, "otp_invalid")
+    done = await db.execute(
+        update(VerificationSession)
+        .where(VerificationSession.id == s.id, VerificationSession.otp_hash == digest)
+        .values(phone_verified_at=utcnow(), otp_hash=None)
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+    if done.rowcount != 1:  # a new code was sent meanwhile; this one no longer counts
+        raise HTTPException(400, "otp_expired")
     return {"verified": True}
 
 

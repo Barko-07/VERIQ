@@ -347,3 +347,52 @@ async def test_switching_to_passport_drops_stored_back_side(app_client, tenant):
     await c.post("/client/document-type", json={"type": "passport"}, headers=h)
     st = (await c.get("/client/session", headers=h)).json()
     assert st["steps"]["document_back"] is False
+
+
+async def test_otp_attempt_limit_holds_under_concurrency(app_client, tenant):
+    """Audit V3: parallel guesses must not each read attempts=0 and all get a try."""
+    import asyncio
+
+    c = app_client
+    s = await create_session(c, tenant["test"])
+    h = auth(s["client_token"])
+    assert (await c.post("/client/phone/send", json={"phone": "+998901234567"}, headers=h)).status_code == 200
+    rs = await asyncio.gather(*[
+        c.post("/client/phone/verify", json={"code": f"{100000 + i}"}, headers=h) for i in range(30)
+    ])
+    codes = [r.status_code for r in rs]
+    assert codes.count(400) == 5, codes  # exactly 5 guesses evaluated
+    assert codes.count(429) == 25, codes
+
+
+async def test_otp_send_cooldown_holds_under_concurrency(app_client, tenant):
+    """Audit V3 (sends): parallel sends must not all pass the cooldown / send limit."""
+    import asyncio
+
+    c = app_client
+    s = await create_session(c, tenant["test"])
+    h = auth(s["client_token"])
+    rs = await asyncio.gather(*[
+        c.post("/client/phone/send", json={"phone": "+998901234567"}, headers=h) for _ in range(10)
+    ])
+    codes = [r.status_code for r in rs]
+    assert codes.count(200) == 1, codes
+
+
+async def test_otp_resend_allowed_after_cooldown(app_client, tenant):
+    """The atomic send slot must still open once the cooldown has passed."""
+    import uuid
+    from datetime import timedelta
+
+    from veriq import db
+    from veriq.models import VerificationSession, utcnow
+
+    c = app_client
+    s = await create_session(c, tenant["test"])
+    h = auth(s["client_token"])
+    assert (await c.post("/client/phone/send", json={"phone": "+998901234567"}, headers=h)).status_code == 200
+    async with db.sessionmaker()() as dbs:
+        row = await dbs.get(VerificationSession, uuid.UUID(s["id"]))
+        row.otp_last_sent_at = utcnow() - timedelta(seconds=61)
+        await dbs.commit()
+    assert (await c.post("/client/phone/send", json={"phone": "+998901234567"}, headers=h)).status_code == 200
