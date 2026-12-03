@@ -474,3 +474,28 @@ async def test_claim_prefers_verification_over_webhook_backlog(app_client):
         await dbs.commit()
         job = await jobs.claim(dbs)
     assert job.kind == "process_session"
+
+
+async def test_successful_logins_do_not_consume_failure_budget(app_client, tenant):
+    """Audit V8: only failures count; successes used to fill the shared bucket too."""
+    c = app_client
+    for _ in range(12):
+        r = await c.post("/console/auth/login", json={"email": tenant["email"], "password": PASSWORD})
+        assert r.status_code == 200
+
+
+async def test_failed_logins_are_limited(app_client, tenant):
+    c = app_client
+    codes = [(await c.post("/console/auth/login", json={"email": tenant["email"], "password": "wrong-password-123"})).status_code
+             for _ in range(11)]
+    assert codes[:10] == [401] * 10 and codes[10] == 429
+
+
+async def test_failures_on_one_account_do_not_lock_another(app_client, tenant):
+    """Audit V8: behind the console proxy every user shares one IP; failures against one email
+    must not block a different staff member."""
+    c = app_client
+    for _ in range(10):
+        await c.post("/console/auth/login", json={"email": "victim@example.com", "password": "wrong-password-123"})
+    r = await c.post("/console/auth/login", json={"email": tenant["email"], "password": PASSWORD})
+    assert r.status_code == 200

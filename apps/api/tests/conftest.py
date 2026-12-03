@@ -38,7 +38,7 @@ PASSWORD = "correct-horse-battery-staple"
 @pytest.fixture
 async def app_client():
     from veriq.api.client import phone_limiter
-    from veriq.api.console import login_limiter
+    from veriq.api.console import login_ip_limiter, login_limiter
     from veriq.main import app
 
     await db.dispose()
@@ -47,6 +47,7 @@ async def app_client():
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
     login_limiter.reset()
+    login_ip_limiter.reset()
     phone_limiter.reset()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
         yield c

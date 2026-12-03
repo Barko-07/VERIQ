@@ -21,5 +21,20 @@ class RateLimiter:
         q.append(now)
         return True
 
+    def _trim(self, key: str) -> deque[float]:
+        now = time.monotonic()
+        q = self._hits[key]
+        while q and now - q[0] > self.window:
+            q.popleft()
+        return q
+
+    def blocked(self, key: str) -> bool:
+        """True if the key used up its budget (does not count as a hit)."""
+        return len(self._trim(key)) >= self.limit
+
+    def hit(self, key: str) -> None:
+        """Record one event (e.g. a failed login) without checking the limit."""
+        self._trim(key).append(time.monotonic())
+
     def reset(self) -> None:
         self._hits.clear()

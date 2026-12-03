@@ -20,17 +20,22 @@ from .deps import CONSOLE_COOKIE, DB, OwnerCtx, SettingsDep, StaffCtx
 from .schemas import ApiKeyCreate, LoginIn, ReviewIn, SessionDetail, SessionOut, WebhookCreate
 
 router = APIRouter(prefix="/console", tags=["console"])
+# Failed logins only (audit V8). Per account: 10 per 15 min. Per IP: higher, because console
+# traffic arrives through the console app's proxy, so many staff can share one address.
 login_limiter = RateLimiter(limit=10, window_seconds=900)
+login_ip_limiter = RateLimiter(limit=100, window_seconds=900)
 
 
 @router.post("/auth/login")
 async def login(body: LoginIn, request: Request, response: Response, db: DB, settings: SettingsDep) -> dict:
     ip = request.client.host if request.client else "?"
     email = body.email.strip().lower()
-    if not login_limiter.allow(f"ip:{ip}") or not login_limiter.allow(f"email:{email}"):
+    if login_ip_limiter.blocked(ip) or login_limiter.blocked(email):
         raise HTTPException(429, "too_many_attempts")
     user = (await db.execute(select(StaffUser).where(StaffUser.email == email))).scalar_one_or_none()
     if not verify_password(body.password, user.password_hash if user else None) or not user.is_active:
+        login_ip_limiter.hit(ip)
+        login_limiter.hit(email)
         await audit.record(db, actor=f"ip:{ip}", action="console.login_failed", data={})
         await db.commit()
         raise HTTPException(401, "invalid_credentials")

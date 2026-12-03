@@ -23,7 +23,9 @@ services:
     env_file: .env
     environment:
       VERIQ_DATABASE_URL: postgresql+asyncpg://veriq:${POSTGRES_PASSWORD}@db:5432/veriq
-      FORWARDED_ALLOW_IPS: 172.28.0.10   # Caddy only (see networks below)
+      # Caddy, plus the verify and console apps, which proxy /api/* to the API and pass the
+      # client address on in X-Forwarded-For (audit V8: otherwise all staff share one IP).
+      FORWARDED_ALLOW_IPS: 172.28.0.10,172.28.0.11,172.28.0.12
     volumes: [storage:/data/storage]
     depends_on: { db: { condition: service_healthy } }
     networks: [internal, egress]   # egress: SMS provider
@@ -43,13 +45,15 @@ services:
     build: { context: .., dockerfile: apps/web.Dockerfile, args: { APP: verify } }
     restart: unless-stopped
     depends_on: [api]
-    networks: [internal]
+    networks:
+      internal: { ipv4_address: 172.28.0.11 }
 
   console:
     build: { context: .., dockerfile: apps/web.Dockerfile, args: { APP: console } }
     restart: unless-stopped
     depends_on: [api]
-    networks: [internal]
+    networks:
+      internal: { ipv4_address: 172.28.0.12 }
 
   caddy:
     image: caddy:2.10.2-alpine

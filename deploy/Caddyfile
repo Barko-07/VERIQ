@@ -2,6 +2,9 @@
 {$API_DOMAIN} {
 	encode gzip
 	request_body { max_size 15MB }
+	# Staff endpoints are only reachable through the console app (audit V8).
+	@console path /console /console/*
+	respond @console 404
 	reverse_proxy api:8000
 }
 
