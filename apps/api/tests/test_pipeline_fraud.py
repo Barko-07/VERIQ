@@ -196,3 +196,20 @@ def test_read_id_card_checks_front_against_mrz(monkeypatch):
     imgs = {"document_front": _jpeg_bytes(), "document_back": _jpeg_bytes(), "selfie": _jpeg_bytes()}
     _, _, sides = pipeline._read(imgs, "id_card")
     assert sides is False and calls["number"] == "AD1234567"
+
+
+async def test_tenant_country_list_enforced(app_client, tenant, stub_read, liveness_on):
+    """Audit V11: a tenant that only serves Uzbekistan gets non-UZB documents in review."""
+    import uuid
+
+    from veriq import db
+    from veriq.models import Tenant
+
+    async with db.sessionmaker()() as s:
+        t = await s.get(Tenant, uuid.UUID(str(tenant["tenant_id"])))
+        t.settings = {**(t.settings or {}), "accepted_countries": ["UZB"]}
+        await s.commit()
+    stub_read["mrz"] = good_mrz(issuing_country="KAZ", nationality="KAZ")
+    body = await run_flow(app_client, tenant["test"])
+    assert body["status"] == "review"
+    assert "country_not_accepted" in body["reasons"]

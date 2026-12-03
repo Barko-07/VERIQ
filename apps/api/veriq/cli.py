@@ -5,6 +5,7 @@
   python -m veriq.cli create-api-key <tenant_id> --env test
   python -m veriq.cli verify-audit
   python -m veriq.cli set-auto-approve <tenant_id> --env live --on|--off
+  python -m veriq.cli set-countries <tenant_id> UZB [KAZ ...] | --any
 """
 
 from __future__ import annotations
@@ -76,6 +77,24 @@ async def set_auto_approve(tenant_id: str, env: str, on: bool) -> None:
     await db.dispose()
 
 
+async def set_countries(tenant_id: str, countries: list[str]) -> None:
+    async with db.sessionmaker()() as s:
+        t = await s.get(Tenant, uuid.UUID(tenant_id))
+        if t is None:
+            raise SystemExit("tenant not found")
+        settings = dict(t.settings or {})
+        if countries:
+            settings["accepted_countries"] = sorted({c.upper() for c in countries})
+        else:
+            settings.pop("accepted_countries", None)
+        t.settings = settings
+        await audit.record(s, actor="cli", action="tenant.countries_changed", tenant_id=t.id,
+                           target=str(t.id), data={"countries": settings.get("accepted_countries")})
+        await s.commit()
+    print(f"accepted countries: {settings.get('accepted_countries') or 'any'}")
+    await db.dispose()
+
+
 async def verify_audit() -> None:
     async with db.sessionmaker()() as s:
         ok = await audit.verify_chain(s)
@@ -101,6 +120,10 @@ def main() -> None:
     onoff = aa.add_mutually_exclusive_group(required=True)
     onoff.add_argument("--on", dest="on", action="store_true")
     onoff.add_argument("--off", dest="on", action="store_false")
+    sc = sub.add_parser("set-countries")
+    sc.add_argument("tenant_id")
+    sc.add_argument("countries", nargs="*", help="ICAO 3-letter codes, e.g. UZB")
+    sc.add_argument("--any", action="store_true", help="accept every country")
     a = p.parse_args()
     if a.cmd == "gen-keys":
         gen_keys()
@@ -110,6 +133,10 @@ def main() -> None:
         asyncio.run(create_api_key(a.tenant_id, a.env))
     elif a.cmd == "verify-audit":
         asyncio.run(verify_audit())
+    elif a.cmd == "set-countries":
+        if bool(a.countries) == a.any:
+            p.error("give country codes or --any")
+        asyncio.run(set_countries(a.tenant_id, [] if a.any else a.countries))
     elif a.cmd == "set-auto-approve":
         asyncio.run(set_auto_approve(a.tenant_id, a.env, a.on))
 

@@ -17,7 +17,7 @@ from ..mrz import MRZResult
 from . import audit, events, vault
 from .autoapprove import auto_approve_enabled
 from .decision import Decision, DecisionInput, decide
-from .doc_checks import document_fingerprint, mrz_logic_checks, pinfl_checks
+from .doc_checks import country_checks, document_fingerprint, mrz_logic_checks, pinfl_checks
 from ..api.schemas import BACK_REQUIRED
 from .document import analyze_document, front_matches_mrz
 from .face import FaceResult, get_face_engine
@@ -54,10 +54,12 @@ def _liveness_status(s: VerificationSession, selfie_sha256: str | None) -> tuple
     return bound_status(s.liveness_state, selfie_sha256), result
 
 
-async def _fraud_reasons(db: AsyncSession, s: VerificationSession, m: MRZResult | None) -> list[str]:
+async def _fraud_reasons(db: AsyncSession, s: VerificationSession, m: MRZResult | None,
+                         tenant_settings: dict | None = None) -> list[str]:
     if m is None:
         return []
-    reasons = pinfl_checks(m) + mrz_logic_checks(m, date.today())
+    accepted = (tenant_settings or {}).get("accepted_countries")
+    reasons = country_checks(m, accepted, s.document_type) + pinfl_checks(m) + mrz_logic_checks(m, date.today())
     fp = document_fingerprint(m, get_settings().api_key_pepper_bytes)
     s.doc_fingerprint = fp
     if fp:
@@ -101,7 +103,7 @@ async def process_session(db: AsyncSession, session_id: uuid.UUID) -> None:
 
     m, face, sides_match = await asyncio.to_thread(_read, images, s.document_type)
     liveness, live_result = _liveness_status(s, selfie_sha256)
-    fraud = await _fraud_reasons(db, s, m)
+    fraud = await _fraud_reasons(db, s, m, tenant_settings)
     if sides_match is False:
         fraud.append("document_sides_mismatch")
 

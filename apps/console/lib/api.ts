@@ -93,6 +93,8 @@ export const REASONS: Record<string, string> = {
   expiry_implausible: "Expiry date is implausibly far in the future",
   document_number_format: "Document number doesn't follow the Uzbek format (2 letters + 7 digits)",
   document_used_by_other_user: "This document was already approved for a different user",
+  country_not_accepted: "The document was issued by a country you don't accept",
+  nationality_mismatch: "The ID card's nationality differs from the issuing country",
   document_sides_mismatch: "The number or PINFL from the back (MRZ) wasn't found on the front: the two sides may be from different cards",
   auto_approve_disabled:"All checks passed; automatic approval is off for this mode, so a reviewer confirms",
 };

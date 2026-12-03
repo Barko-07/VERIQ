@@ -63,6 +63,19 @@ def mrz_logic_checks(m: MRZResult, today: date) -> list[str]:
     return out
 
 
+def country_checks(m: MRZResult, accepted: list[str] | None, declared_type: str | None) -> list[str]:
+    """Issuing country and nationality carry no check digit (audit V11): changing UZB to any
+    other code used to skip the PINFL and number-format checks. A tenant that serves only some
+    countries lists them in its settings (`accepted_countries`); an ID card's holder is a
+    citizen of the issuing state, so a different nationality is suspicious."""
+    out: list[str] = []
+    if accepted and m.issuing_country not in accepted:
+        out.append("country_not_accepted")
+    if declared_type == "id_card" and m.nationality and m.issuing_country and m.nationality != m.issuing_country:
+        out.append("nationality_mismatch")
+    return out
+
+
 def document_fingerprint(m: MRZResult, key: bytes) -> str | None:
     """Keyed hash so one document can be recognised across sessions without storing its number."""
     if not m.issuing_country or not m.document_number:

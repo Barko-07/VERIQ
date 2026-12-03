@@ -79,3 +79,18 @@ def test_fingerprint_stable_and_keyed():
     assert len(document_fingerprint(mrz(), k1)) == 64
     assert document_fingerprint(mrz(), k1) != document_fingerprint(mrz(), k2)
     assert document_fingerprint(mrz(document_number=""), k1) is None
+
+
+def test_country_not_accepted_flagged():
+    """Audit V11: the country code has no check digit; changing UZB skipped every UZ check."""
+    from veriq.services.doc_checks import country_checks
+    m = mrz(issuing_country="KAZ", nationality="KAZ")
+    assert country_checks(m, ["UZB"], "passport") == ["country_not_accepted"]
+    assert country_checks(mrz(), ["UZB"], "passport") == []
+    assert country_checks(m, None, "passport") == []  # no list configured: any country
+
+
+def test_id_card_nationality_must_match_issuer():
+    from veriq.services.doc_checks import country_checks
+    assert country_checks(mrz(nationality="RUS"), None, "id_card") == ["nationality_mismatch"]
+    assert country_checks(mrz(nationality="RUS"), None, "residence_permit") == []
