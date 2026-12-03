@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import uuid
 from datetime import UTC
@@ -10,9 +11,19 @@ from datetime import UTC
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..config import get_settings
 from ..models import AuditEvent, utcnow
 
 GENESIS = "0" * 64
+
+
+def _key() -> bytes:
+    """Audit HMAC key, derived from the master key (audit V10).
+
+    The database never holds it, so someone with only database access can't edit a row and
+    recompute the chain. Changing VERIQ_MASTER_KEY therefore breaks verification of older rows.
+    """
+    return hmac.new(get_settings().master_key_bytes, b"veriq:audit-chain:v1", hashlib.sha256).digest()
 
 
 def _norm_ts(ts) -> str:  # noqa: ANN001
@@ -29,7 +40,7 @@ def _digest(prev: str, tenant_id, actor, action, target, data, ts) -> str:  # no
         separators=(",", ":"),
         default=str,
     )
-    return hashlib.sha256(payload.encode()).hexdigest()
+    return hmac.new(_key(), payload.encode(), hashlib.sha256).hexdigest()
 
 
 async def record(

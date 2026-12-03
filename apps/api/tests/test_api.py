@@ -499,3 +499,33 @@ async def test_failures_on_one_account_do_not_lock_another(app_client, tenant):
         await c.post("/console/auth/login", json={"email": "victim@example.com", "password": "wrong-password-123"})
     r = await c.post("/console/auth/login", json={"email": tenant["email"], "password": PASSWORD})
     assert r.status_code == 200
+
+
+async def test_audit_chain_rewritten_without_key_is_detected(app_client, tenant):
+    """Audit V10: with plain SHA-256, anyone with database access could edit a row and
+    recompute every later hash. The chain must depend on a key the database doesn't hold."""
+    import hashlib
+    import json as _json
+
+    from sqlalchemy import select
+
+    from veriq import db
+    from veriq.models import AuditEvent
+
+    await create_session(app_client, tenant["test"])
+    await create_session(app_client, tenant["test"])
+
+    def plain(prev, ev):
+        payload = _json.dumps([prev, str(ev.tenant_id) if ev.tenant_id else None, ev.actor, ev.action, ev.target,
+                               ev.data, audit._norm_ts(ev.created_at)], sort_keys=True, separators=(",", ":"), default=str)
+        return hashlib.sha256(payload.encode()).hexdigest()
+
+    async with db.sessionmaker()() as s:
+        rows = (await s.execute(select(AuditEvent).order_by(AuditEvent.id))).scalars().all()
+        rows[0].action = "session.forged"
+        prev = audit.GENESIS
+        for ev in rows:  # attacker recomputes the whole chain without the key
+            ev.prev_hash, ev.hash = prev, plain(prev, ev)
+            prev = ev.hash
+        await s.commit()
+        assert await audit.verify_chain(s) is False
