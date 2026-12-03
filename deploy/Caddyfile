@@ -1,0 +1,17 @@
+# Automatic HTTPS (Let's Encrypt). Point the three DNS names at this server first.
+{$API_DOMAIN} {
+	encode gzip
+	request_body { max_size 15MB }
+	reverse_proxy api:8000
+}
+
+{$VERIFY_DOMAIN} {
+	encode gzip
+	request_body { max_size 15MB }
+	reverse_proxy verify:3000
+}
+
+{$CONSOLE_DOMAIN} {
+	encode gzip
+	reverse_proxy console:3001
+}

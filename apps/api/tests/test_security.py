@@ -1,0 +1,75 @@
+import os
+import time
+
+import pytest
+
+from veriq.security import crypto, keys, otp, webhooks_sig
+
+
+MASTER = os.urandom(32)
+
+
+def test_envelope_roundtrip():
+    wrapped = crypto.new_wrapped_dek(MASTER)
+    blob = crypto.encrypt(MASTER, wrapped, b"secret passport image", aad=b"artifact:1")
+    assert b"secret passport image" not in blob
+    assert crypto.decrypt(MASTER, wrapped, blob, aad=b"artifact:1") == b"secret passport image"
+
+
+def test_envelope_wrong_aad_rejected():
+    wrapped = crypto.new_wrapped_dek(MASTER)
+    blob = crypto.encrypt(MASTER, wrapped, b"x", aad=b"artifact:1")
+    with pytest.raises(crypto.DecryptionError):
+        crypto.decrypt(MASTER, wrapped, blob, aad=b"artifact:2")
+
+
+def test_envelope_wrong_master_rejected():
+    wrapped = crypto.new_wrapped_dek(MASTER)
+    blob = crypto.encrypt(MASTER, wrapped, b"x", aad=b"a")
+    with pytest.raises(crypto.DecryptionError):
+        crypto.decrypt(os.urandom(32), wrapped, blob, aad=b"a")
+
+
+def test_tampered_ciphertext_rejected():
+    wrapped = crypto.new_wrapped_dek(MASTER)
+    blob = bytearray(crypto.encrypt(MASTER, wrapped, b"hello world", aad=b"a"))
+    blob[-1] ^= 0x01
+    with pytest.raises(crypto.DecryptionError):
+        crypto.decrypt(MASTER, wrapped, bytes(blob), aad=b"a")
+
+
+def test_api_key_format_and_verify():
+    raw, prefix, digest = keys.generate_api_key("test", pepper=b"p" * 32)
+    assert raw.startswith("vq_test_")
+    assert prefix == raw[:16]
+    assert raw not in digest
+    assert keys.hash_api_key(raw, pepper=b"p" * 32) == digest
+    assert keys.hash_api_key(raw, pepper=b"q" * 32) != digest
+
+
+def test_api_key_live_env():
+    raw, _, _ = keys.generate_api_key("live", pepper=b"p" * 32)
+    assert raw.startswith("vq_live_")
+    with pytest.raises(ValueError):
+        keys.generate_api_key("prod", pepper=b"p" * 32)
+
+
+def test_otp_generate_and_verify():
+    code = otp.generate_code()
+    assert len(code) == 6 and code.isdigit()
+    h = otp.hash_code(code, key=b"k" * 32, context="sess1")
+    assert otp.verify_code(code, h, key=b"k" * 32, context="sess1")
+    assert not otp.verify_code(code, h, key=b"k" * 32, context="sess2")
+    assert not otp.verify_code("000000" if code != "000000" else "111111", h, key=b"k" * 32, context="sess1")
+
+
+def test_webhook_signature():
+    secret = "whsec_abc"
+    body = b'{"type":"verification.completed"}'
+    ts = int(time.time())
+    header = webhooks_sig.sign(secret, body, ts)
+    assert header.startswith(f"t={ts},v1=")
+    assert webhooks_sig.verify(secret, body, header, tolerance=300)
+    assert not webhooks_sig.verify(secret, body + b" ", header, tolerance=300)
+    old = webhooks_sig.sign(secret, body, ts - 1000)
+    assert not webhooks_sig.verify(secret, body, old, tolerance=300)

@@ -1,0 +1,325 @@
+import io
+import json
+
+import httpx
+import pytest
+from PIL import Image
+
+from veriq import db
+from veriq.security import webhooks_sig
+from veriq.services import audit
+from veriq.worker import process_one
+
+from .conftest import PASSWORD, make_tenant
+
+
+def jpeg(color=(120, 140, 160)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (800, 600), color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def auth(key: str) -> dict:
+    return {"Authorization": f"Bearer {key}"}
+
+
+async def create_session(c, key, **body):
+    r = await c.post("/v1/verification-sessions", json=body or {"external_ref": "user-42"}, headers=auth(key))
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+async def complete_flow(c, client_token: str) -> None:
+    h = auth(client_token)
+    assert (await c.post("/client/document?side=front", files={"file": ("d.jpg", jpeg(), "image/jpeg")}, headers=h)).status_code == 200
+    assert (await c.post("/client/selfie", files={"file": ("s.jpg", jpeg((90, 80, 70)), "image/jpeg")}, headers=h)).status_code == 200
+    r = await c.post("/client/phone/send", json={"phone": "+998 90 123 45 67"}, headers=h)
+    assert r.status_code == 200 and r.json()["sandbox"] is True
+    assert (await c.post("/client/phone/verify", json={"code": "000000"}, headers=h)).status_code == 200
+    r = await c.post("/client/submit", headers=h)
+    assert r.status_code == 200 and r.json()["status"] == "processing"
+
+
+async def test_health(app_client):
+    assert (await app_client.get("/health")).json() == {"status": "ok"}
+
+
+async def test_api_key_required(app_client):
+    assert (await app_client.post("/v1/verification-sessions", json={})).status_code == 401
+    r = await app_client.post("/v1/verification-sessions", json={}, headers=auth("vq_test_nope"))
+    assert r.status_code == 401
+
+
+async def test_full_flow_goes_to_review_without_liveness(app_client, tenant):
+    c = app_client
+    s = await create_session(c, tenant["test"])
+    assert s["verification_url"].endswith(f"/v/{s['id']}#t={s['client_token']}")
+    await complete_flow(c, s["client_token"])
+
+    assert await process_one() is True
+    r = await c.get(f"/v1/verification-sessions/{s['id']}", headers=auth(tenant["test"]))
+    body = r.json()
+    assert body["status"] == "review"
+    assert "liveness_not_verified" in body["reasons"]
+    assert "mrz_not_found" in body["reasons"]  # blank test images
+    assert body["phone"] == "+998901234567"
+    assert body["phone_verified"] is True
+    assert body["artifacts"] == []  # images never exposed over the server API
+
+
+async def test_idempotency_key_returns_same_session(app_client, tenant):
+    h = {**auth(tenant["test"]), "Idempotency-Key": "abc-123"}
+    a = (await app_client.post("/v1/verification-sessions", json={}, headers=h)).json()
+    b = (await app_client.post("/v1/verification-sessions", json={}, headers=h)).json()
+    assert a["id"] == b["id"]
+
+
+async def test_tenant_isolation(app_client, tenant):
+    s = await create_session(app_client, tenant["test"])
+    other = await make_tenant("Other Co")
+    r = await app_client.get(f"/v1/verification-sessions/{s['id']}", headers=auth(other["test"]))
+    assert r.status_code == 404
+    # live key of the same tenant cannot see test-mode data either
+    r = await app_client.get(f"/v1/verification-sessions/{s['id']}", headers=auth(tenant["live"]))
+    assert r.status_code == 404
+
+
+async def test_submit_requires_all_steps(app_client, tenant):
+    s = await create_session(app_client, tenant["test"])
+    r = await app_client.post("/client/submit", headers=auth(s["client_token"]))
+    assert r.status_code == 422
+    assert set(r.json()["detail"]["missing"]) == {"document_front", "selfie", "phone"}
+
+
+async def test_client_token_cannot_call_server_api(app_client, tenant):
+    s = await create_session(app_client, tenant["test"])
+    r = await app_client.get(f"/v1/verification-sessions/{s['id']}", headers=auth(s["client_token"]))
+    assert r.status_code == 401
+
+
+async def test_upload_rejects_non_image(app_client, tenant):
+    s = await create_session(app_client, tenant["test"])
+    r = await app_client.post(
+        "/client/selfie", files={"file": ("x.jpg", b"<html>nope</html>", "image/jpeg")}, headers=auth(s["client_token"])
+    )
+    assert r.status_code == 422
+    assert "unsupported_type" in r.json()["detail"]
+
+
+async def test_otp_attempt_limit(app_client, tenant):
+    s = await create_session(app_client, tenant["test"])
+    h = auth(s["client_token"])
+    await app_client.post("/client/phone/send", json={"phone": "+998901234567"}, headers=h)
+    for _ in range(5):
+        assert (await app_client.post("/client/phone/verify", json={"code": "123456"}, headers=h)).status_code == 400
+    r = await app_client.post("/client/phone/verify", json={"code": "000000"}, headers=h)
+    assert r.status_code == 429
+
+
+async def test_otp_resend_cooldown(app_client, tenant):
+    s = await create_session(app_client, tenant["test"])
+    h = auth(s["client_token"])
+    assert (await app_client.post("/client/phone/send", json={"phone": "+998901234567"}, headers=h)).status_code == 200
+    assert (await app_client.post("/client/phone/send", json={"phone": "+998901234567"}, headers=h)).status_code == 429
+
+
+async def test_invalid_phone_rejected(app_client, tenant):
+    s = await create_session(app_client, tenant["test"])
+    r = await app_client.post("/client/phone/send", json={"phone": "12"}, headers=auth(s["client_token"]))
+    assert r.status_code == 422
+
+
+async def test_cancel_blocks_further_uploads(app_client, tenant):
+    s = await create_session(app_client, tenant["test"])
+    assert (await app_client.post(f"/v1/verification-sessions/{s['id']}/cancel", headers=auth(tenant["test"]))).status_code == 200
+    r = await app_client.post("/client/selfie", files={"file": ("s.jpg", jpeg(), "image/jpeg")}, headers=auth(s["client_token"]))
+    assert r.status_code == 409
+
+
+async def login(c, email):  # noqa: ANN001
+    r = await c.post("/console/auth/login", json={"email": email, "password": PASSWORD})
+    assert r.status_code == 200, r.text
+    return {"X-Veriq-Console": "1"}
+
+
+async def test_console_login_and_csrf(app_client, tenant):
+    c = app_client
+    r = await c.post("/console/auth/login", json={"email": tenant["email"], "password": "wrong-password-123"})
+    assert r.status_code == 401
+    h = await login(c, tenant["email"])
+    assert "httponly" in (await c.post("/console/auth/login", json={"email": tenant["email"], "password": PASSWORD})).headers["set-cookie"].lower()
+    assert (await c.get("/console/me")).json()["company"] == "Anjir Pay"
+    # state-changing call without CSRF header is refused
+    assert (await c.post("/console/api-keys", json={"name": "x"})).status_code == 403
+    r = await c.post("/console/api-keys", json={"name": "server"}, headers=h)
+    assert r.status_code == 201 and r.json()["key"].startswith("vq_test_")
+
+
+async def test_console_review_and_signed_webhook(app_client, tenant, monkeypatch):
+    c = app_client
+    h = await login(c, tenant["email"])
+    wh = (await c.post("/console/webhooks", json={"url": "http://hooks.example.com/veriq", "env": "test"}, headers=h)).json()
+
+    s = await create_session(c, tenant["test"])
+    await complete_flow(c, s["client_token"])
+    await process_one()  # pipeline -> review + enqueues webhook
+
+    received = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        received.append(request)
+        return httpx.Response(200)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr("veriq.services.events.httpx.AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    await process_one()  # deliver review_required webhook
+    assert len(received) == 1
+    evt = json.loads(received[0].content)
+    assert evt["type"] == "verification.review_required"
+    assert "phone" not in json.dumps(evt["data"]) or evt["data"].get("phone") is None
+    assert webhooks_sig.verify(wh["secret"], received[0].content, received[0].headers["Veriq-Signature"])
+
+    detail = (await c.get(f"/console/sessions/{s['id']}")).json()
+    kinds = {a["kind"] for a in detail["artifacts"]}
+    assert kinds == {"document_front", "selfie"}
+    art = next(a for a in detail["artifacts"] if a["kind"] == "selfie")
+    img = await c.get(f"/console/sessions/{s['id']}/artifacts/{art['id']}")
+    assert img.status_code == 200 and img.content[:3] == b"\xff\xd8\xff"
+    assert img.headers["cache-control"] == "no-store"
+
+    r = await c.post(f"/console/sessions/{s['id']}/review", json={"decision": "approved", "note": "ok"}, headers=h)
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    await process_one()
+    assert json.loads(received[-1].content)["type"] == "verification.completed"
+
+    # reviewer from another tenant can't see it
+    other = await make_tenant("Other Co")
+    c.cookies.clear()
+    await login(c, other["email"])
+    assert (await c.get(f"/console/sessions/{s['id']}")).status_code == 404
+
+
+async def test_reviewer_cannot_manage_keys(app_client):
+    t = await make_tenant("Rev Co", role="reviewer")
+    h = await login(app_client, t["email"])
+    assert (await app_client.get("/console/api-keys")).status_code == 403
+    assert (await app_client.post("/console/api-keys", json={}, headers=h)).status_code == 403
+
+
+async def test_revoked_key_rejected(app_client, tenant):
+    h = await login(app_client, tenant["email"])
+    new = (await app_client.post("/console/api-keys", json={"name": "tmp"}, headers=h)).json()
+    assert (await app_client.get("/v1/verification-sessions", headers=auth(new["key"]))).status_code == 200
+    assert (await app_client.delete(f"/console/api-keys/{new['id']}", headers=h)).status_code == 204
+    assert (await app_client.get("/v1/verification-sessions", headers=auth(new["key"]))).status_code == 401
+
+
+async def test_audit_chain_intact_and_tamper_detected(app_client, tenant):
+    s = await create_session(app_client, tenant["test"])
+    await app_client.get(f"/v1/verification-sessions/{s['id']}", headers=auth(tenant["test"]))
+    async with db.sessionmaker()() as session:
+        assert await audit.verify_chain(session) is True
+        from sqlalchemy import select
+        from veriq.models import AuditEvent
+        ev = (await session.execute(select(AuditEvent).limit(1))).scalar_one()
+        ev.action = "something.else"
+        await session.commit()
+        assert await audit.verify_chain(session) is False
+
+
+async def test_data_encrypted_at_rest(app_client, tenant):
+    from veriq.config import get_settings
+    s = await create_session(app_client, tenant["test"])
+    h = auth(s["client_token"])
+    await app_client.post("/client/phone/send", json={"phone": "+998901234567"}, headers=h)
+    raw_db = (get_settings().database_url.split("///")[1])
+    with open(raw_db, "rb") as f:
+        assert b"998901234567" not in f.read()
+
+
+async def test_console_can_start_a_test_session_with_qr(app_client, tenant):
+    c = app_client
+    h = await login(c, tenant["email"])
+    assert (await c.post("/console/test-sessions", json={})).status_code == 403  # CSRF header required
+    r = await c.post("/console/test-sessions", json={}, headers=h)
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["env"] == "test"
+    assert body["verification_url"].startswith("http")
+    assert "#t=" in body["verification_url"]
+    assert body["qr_svg"].lstrip().startswith("<svg")
+    # the session is a normal test-mode session the flow can use
+    s = (await c.get(f"/console/sessions/{body['id']}")).json()
+    assert s["env"] == "test" and s["status"] == "created"
+
+
+async def test_verify_base_url_auto_uses_current_lan_address(app_client, tenant, monkeypatch):
+    from veriq.api import server
+    from veriq.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "verify_base_url", "auto")
+    monkeypatch.setattr(server, "_lan_ip", lambda: "10.20.30.40")
+    s = await create_session(app_client, tenant["test"])
+    assert s["verification_url"].startswith("http://10.20.30.40:3000/v/")
+
+
+async def test_document_type_drives_required_sides(app_client, tenant):
+    c = app_client
+    s = await create_session(c, tenant["test"])
+    h = auth(s["client_token"])
+    assert (await c.post("/client/document-type", json={"type": "spaceship"}, headers=h)).status_code == 422
+    r = await c.post("/client/document-type", json={"type": "id_card"}, headers=h)
+    assert r.status_code == 200
+    st = (await c.get("/client/session", headers=h)).json()
+    assert st["document_type"] == "id_card" and st["back_required"] is True
+    await c.post("/client/document?side=front", files={"file": ("d.jpg", jpeg(), "image/jpeg")}, headers=h)
+    await c.post("/client/selfie", files={"file": ("s.jpg", jpeg(), "image/jpeg")}, headers=h)
+    await c.post("/client/phone/send", json={"phone": "+998901234567"}, headers=h)
+    await c.post("/client/phone/verify", json={"code": "000000"}, headers=h)
+    r = await c.post("/client/submit", headers=h)
+    assert r.status_code == 422 and r.json()["detail"]["missing"] == ["document_back"]
+    await c.post("/client/document?side=back", files={"file": ("b.jpg", jpeg(), "image/jpeg")}, headers=h)
+    assert (await c.post("/client/submit", headers=h)).status_code == 200
+
+
+async def test_passport_needs_no_back_side(app_client, tenant):
+    c = app_client
+    s = await create_session(c, tenant["test"])
+    h = auth(s["client_token"])
+    await c.post("/client/document-type", json={"type": "passport"}, headers=h)
+    st = (await c.get("/client/session", headers=h)).json()
+    assert st["back_required"] is False
+
+
+async def test_idempotency_key_does_not_cross_test_and_live(app_client, tenant):
+    # A test-mode key must never receive a live session (or its client token) by replaying its key.
+    key = {"Idempotency-Key": "signup-42"}
+    live = (await app_client.post("/v1/verification-sessions", json={}, headers={**auth(tenant["live"]), **key})).json()
+    test = (await app_client.post("/v1/verification-sessions", json={}, headers={**auth(tenant["test"]), **key})).json()
+    assert test["id"] != live["id"]
+    assert test["env"] == "test" and live["env"] == "live"
+    assert test["client_token"] != live["client_token"]
+
+
+async def test_webhooks_only_receive_events_from_their_own_mode(app_client, tenant):
+    from sqlalchemy import select
+
+    from veriq.models import Job
+
+    c = app_client
+    live_hook = (await c.post("/v1/webhook-endpoints", json={"url": "http://hooks.example.com/live"},
+                              headers=auth(tenant["live"]))).json()
+    test_hook = (await c.post("/v1/webhook-endpoints", json={"url": "http://hooks.example.com/test"},
+                              headers=auth(tenant["test"]))).json()
+    s = await create_session(c, tenant["test"])
+    await complete_flow(c, s["client_token"])
+    await process_one()
+    async with db.sessionmaker()() as session:
+        targets = [j.payload["endpoint_id"] for j in (await session.execute(
+            select(Job).where(Job.kind == "deliver_webhook"))).scalars()]
+    assert test_hook["id"] in targets
+    assert live_hook["id"] not in targets  # a test-mode decision must never reach the live integration
+    # each key only sees the endpoints of its own mode
+    listed = (await c.get("/v1/webhook-endpoints", headers=auth(tenant["live"]))).json()
+    assert [e["id"] for e in listed] == [live_hook["id"]]

@@ -1,0 +1,76 @@
+# VERIQ on a single server. Only Caddy is exposed to the internet.
+# Usage: cp .env.example .env  (fill it in)  &&  docker compose up -d --build
+name: veriq
+
+services:
+  db:
+    image: postgres:17.6-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: veriq
+      POSTGRES_USER: veriq
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U veriq"]
+      interval: 5s
+      retries: 10
+    networks: [internal]
+
+  api:
+    build: ../apps/api
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      VERIQ_DATABASE_URL: postgresql+asyncpg://veriq:${POSTGRES_PASSWORD}@db:5432/veriq
+      FORWARDED_ALLOW_IPS: 172.28.0.10   # Caddy only (see networks below)
+    volumes: [storage:/data/storage]
+    depends_on: { db: { condition: service_healthy } }
+    networks: [internal, egress]   # egress: SMS provider
+
+  worker:
+    build: ../apps/api
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      VERIQ_DATABASE_URL: postgresql+asyncpg://veriq:${POSTGRES_PASSWORD}@db:5432/veriq
+    command: ["python", "-m", "veriq.worker"]
+    volumes: [storage:/data/storage]
+    depends_on: [api]
+    networks: [internal, egress]   # egress: SMS provider + customer webhooks
+
+  verify:
+    build: { context: .., dockerfile: apps/web.Dockerfile, args: { APP: verify } }
+    restart: unless-stopped
+    depends_on: [api]
+    networks: [internal]
+
+  console:
+    build: { context: .., dockerfile: apps/web.Dockerfile, args: { APP: console } }
+    restart: unless-stopped
+    depends_on: [api]
+    networks: [internal]
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    env_file: .env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [api, verify, console]
+    networks:
+      internal: { ipv4_address: 172.28.0.10 }   # fixed: the API trusts forwarded headers only from here
+      egress: {}
+
+volumes:
+  pgdata:
+  storage:
+  caddy_data:
+
+networks:
+  internal:
+    internal: true
+    ipam: { config: [{ subnet: 172.28.0.0/24 }] }
+  egress: {}

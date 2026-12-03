@@ -1,0 +1,37 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink: #14213d;
+  --color-ink-soft: #4a5670;
+  --color-paper: #f3f6f5;
+  --color-sheet: #ffffff;
+  --color-rule: #d3dcd8;
+  --color-guilloche: #1d6f64;
+  --color-guilloche-deep: #155249;
+  --color-seal: #a4262c;
+  --color-amber: #7e5509; /* 5.2:1 on its own 10% tint; #9a6b12 failed AA (3.8:1) */
+  --font-sans: var(--font-onest), system-ui, sans-serif;
+  --font-mrz: var(--font-plex-mono), ui-monospace, monospace;
+}
+
+html { background: var(--color-paper); color: var(--color-ink); }
+body { font-family: var(--font-sans); font-size: 1.0625rem; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+
+:focus-visible { outline: 3px solid var(--color-guilloche); outline-offset: 2px; border-radius: 6px; }
+/* Headings receive focus programmatically on step change; no ring needed there. */
+[tabindex="-1"]:focus { outline: none; }
+
+/* Guilloche-like hairline pattern used once, behind the capture frame. */
+.guilloche {
+  background-image:
+    repeating-radial-gradient(circle at 30% 120%, transparent 0 9px, rgb(29 111 100 / 0.07) 9px 10px),
+    repeating-radial-gradient(circle at 80% -20%, transparent 0 13px, rgb(20 33 61 / 0.05) 13px 14px);
+}
+
+/* Reduced motion: stop looping and decorative animation, keep short state transitions as feedback. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
+}
+
+::selection { background: rgb(29 111 100 / 0.22); color: var(--color-ink); }
+input, textarea { caret-color: var(--color-guilloche); }

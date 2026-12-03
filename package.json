@@ -1,0 +1,10 @@
+{
+  "name": "veriq",
+  "private": true,
+  "workspaces": ["apps/verify", "apps/console"],
+  "scripts": {
+    "dev:verify": "npm run dev -w apps/verify",
+    "dev:console": "npm run dev -w apps/console",
+    "build": "npm run build -w apps/verify && npm run build -w apps/console"
+  }
+}

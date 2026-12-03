@@ -1,0 +1,49 @@
+"""Postgres-backed job queue (works on SQLite for dev). Lease-based: crashed jobs are re-queued."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..models import Job, utcnow
+
+LEASE = timedelta(minutes=10)
+MAX_ATTEMPTS = {"process_session": 3, "deliver_webhook": 8}
+
+
+def enqueue(db: AsyncSession, kind: str, payload: dict, delay: timedelta | None = None) -> None:
+    db.add(Job(kind=kind, payload=payload, run_after=utcnow() + (delay or timedelta())))
+
+
+async def claim(db: AsyncSession) -> Job | None:
+    now = utcnow()
+    # Recover jobs whose lease expired (worker crashed mid-job).
+    await db.execute(
+        update(Job).where(Job.status == "running", Job.run_after < now).values(status="queued")
+    )
+    job = (
+        await db.execute(
+            select(Job)
+            .where(Job.status == "queued", Job.run_after <= now)
+            .order_by(Job.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        )
+    ).scalar_one_or_none()
+    if job:
+        job.status, job.attempts, job.run_after = "running", job.attempts + 1, now + LEASE
+    await db.commit()
+    return job
+
+
+async def finish(db: AsyncSession, job: Job, error: str | None = None) -> None:
+    if error is None:
+        job.status, job.last_error = "done", None
+    elif job.attempts >= MAX_ATTEMPTS.get(job.kind, 3):
+        job.status, job.last_error = "failed", error[:2000]
+    else:
+        backoff = timedelta(seconds=min(30 * 2 ** (job.attempts - 1), 6 * 3600))
+        job.status, job.last_error, job.run_after = "queued", error[:2000], utcnow() + backoff
+    await db.commit()
