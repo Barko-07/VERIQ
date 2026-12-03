@@ -38,6 +38,7 @@ LIVENESS_MAX_ATTEMPTS = 3
 LIVENESS_FRAME_MAX = 2 * 1024 * 1024  # the page sends ~960 px JPEGs (~100 KB)
 # Per-number limit across sessions (stops SMS pumping through many sessions).
 phone_limiter = RateLimiter(limit=5, window_seconds=3600)
+_decode_slots = asyncio.Semaphore(2)
 
 
 async def _artifacts(db, s: VerificationSession) -> dict[str, Artifact]:  # noqa: ANN001
@@ -78,7 +79,10 @@ async def _store(ctx, db, settings, kind: str, file: UploadFile) -> dict:  # noq
     max_bytes = settings.max_upload_mb * 1024 * 1024
     data = await file.read(max_bytes + 1)
     try:
-        clean = sanitize_image(data, max_bytes=max_bytes)
+        # Off the event loop and at most a few at a time (audit V6): decoding is CPU- and
+        # memory-heavy, and on the loop it froze every other request.
+        async with _decode_slots:
+            clean = await asyncio.to_thread(sanitize_image, data, max_bytes=max_bytes)
     except ImageRejected as e:
         raise HTTPException(422, f"image_rejected:{e}") from None
     return await _store_bytes(ctx, db, settings, kind, clean)

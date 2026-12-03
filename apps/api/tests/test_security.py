@@ -97,3 +97,17 @@ def test_production_refuses_sqlite(monkeypatch):
     monkeypatch.delenv("VERIQ_DATABASE_URL", raising=False)
     with pytest.raises(ValueError, match="sqlite"):
         Settings(_env_file=None, env="production", sms_provider="eskiz", **_keys())
+
+
+def test_rejects_huge_pixel_count_before_decoding():
+    """Audit V6: a small, highly compressed file with ~30 MP must be refused from its header."""
+    import io
+
+    from PIL import Image
+
+    from veriq.services.images import ImageRejected, sanitize_image
+    buf = io.BytesIO()
+    Image.new("1", (6000, 5000)).save(buf, "PNG")
+    assert len(buf.getvalue()) < 1_000_000
+    with pytest.raises(ImageRejected, match="image_too_large"):
+        sanitize_image(buf.getvalue(), max_bytes=10 * 2**20)

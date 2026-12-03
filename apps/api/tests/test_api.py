@@ -423,3 +423,24 @@ async def test_concurrent_reviews_record_one_decision(app_client, tenant):
     async with db.sessionmaker()() as dbs:
         after = len((await dbs.execute(select(Job).where(Job.kind == "deliver_webhook"))).scalars().all())
     assert after - before == 1
+
+
+async def test_upload_decodes_off_the_event_loop(app_client, tenant, monkeypatch):
+    """Audit V6: decoding on the event loop let one upload freeze the API for everyone."""
+    import threading
+
+    from veriq.api import client as client_api
+    from veriq.services.images import sanitize_image
+
+    seen = {}
+
+    def spy(data, *, max_bytes):
+        seen["thread"] = threading.current_thread() is threading.main_thread()
+        return sanitize_image(data, max_bytes=max_bytes)
+
+    monkeypatch.setattr(client_api, "sanitize_image", spy)
+    s = await create_session(app_client, tenant["test"])
+    r = await app_client.post("/client/selfie", files={"file": ("s.jpg", jpeg(), "image/jpeg")},
+                              headers=auth(s["client_token"]))
+    assert r.status_code == 200
+    assert seen["thread"] is False

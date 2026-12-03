@@ -10,7 +10,10 @@ import io
 import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-Image.MAX_IMAGE_PIXELS = 50_000_000
+# Checked from the header before decoding (audit V6): Pillow only raises its bomb error at
+# 2x MAX_IMAGE_PIXELS, and a 10 MB PNG can hold ~100 MP (~300 MB once decoded).
+MAX_PIXELS = 25_000_000
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 MAX_SIDE = 2400
 MIN_SIDE = 320
 
@@ -38,8 +41,12 @@ def sanitize_image(data: bytes, *, max_bytes: int) -> bytes:
         raise ImageRejected("unsupported_type")
     try:
         with Image.open(io.BytesIO(data)) as probe:
+            if probe.width * probe.height > MAX_PIXELS:
+                raise ImageRejected("image_too_large")
             probe.verify()
         with Image.open(io.BytesIO(data)) as img:
+            if img.format == "JPEG":
+                img.draft("RGB", (MAX_SIDE, MAX_SIDE))  # decode JPEGs at reduced scale
             img = ImageOps.exif_transpose(img).convert("RGB")
             if min(img.size) < MIN_SIDE:
                 raise ImageRejected("image_too_small")
