@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import case, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Job, utcnow
@@ -27,7 +27,8 @@ async def claim(db: AsyncSession) -> Job | None:
         await db.execute(
             select(Job)
             .where(Job.status == "queued", Job.run_after <= now)
-            .order_by(Job.id)
+            # Verifications first (audit V5): a webhook backlog must not delay decisions.
+            .order_by(case((Job.kind == "process_session", 0), else_=1), Job.id)
             .limit(1)
             .with_for_update(skip_locked=True)
         )

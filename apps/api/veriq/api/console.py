@@ -186,6 +186,7 @@ async def create_webhook(body: WebhookCreate, ctx: OwnerCtx, db: DB, settings: S
         netcheck.validate_webhook_url(body.url, production=settings.is_production)
     except netcheck.UnsafeURL as e:
         raise HTTPException(422, str(e)) from None
+    await events.ensure_endpoint_capacity(db, ctx.tenant.id, body.env)
     secret = keys.generate_secret("whsec")
     ep = WebhookEndpoint(id=uuid.uuid4(), tenant_id=ctx.tenant.id, url=body.url, env=body.env)
     ep.secret_enc = vault.seal(ctx.tenant, secret.encode(), f"webhook:{ep.id}")

@@ -444,3 +444,33 @@ async def test_upload_decodes_off_the_event_loop(app_client, tenant, monkeypatch
                               headers=auth(s["client_token"]))
     assert r.status_code == 200
     assert seen["thread"] is False
+
+
+async def test_webhook_endpoint_limit_per_mode(app_client, tenant):
+    """Audit V5: unlimited endpoints let one tenant flood the shared worker."""
+    c = app_client
+    for i in range(5):
+        r = await c.post("/v1/webhook-endpoints", json={"url": f"http://hooks.example.com/{i}"}, headers=auth(tenant["test"]))
+        assert r.status_code == 201
+    r = await c.post("/v1/webhook-endpoints", json={"url": "http://hooks.example.com/6"}, headers=auth(tenant["test"]))
+    assert r.status_code == 409
+    h = await login(c, tenant["email"])
+    r = await c.post("/console/webhooks", json={"url": "http://hooks.example.com/7", "env": "test"}, headers=h)
+    assert r.status_code == 409
+    # the other mode has its own budget
+    r = await c.post("/console/webhooks", json={"url": "http://hooks.example.com/8", "env": "live"}, headers=h)
+    assert r.status_code == 201
+
+
+async def test_claim_prefers_verification_over_webhook_backlog(app_client):
+    """Audit V5: a webhook backlog must not delay deciding verifications."""
+    from veriq import db
+    from veriq.services import jobs
+
+    async with db.sessionmaker()() as dbs:
+        for _ in range(3):
+            jobs.enqueue(dbs, "deliver_webhook", {"endpoint_id": "x", "event": {}})
+        jobs.enqueue(dbs, "process_session", {"session_id": "y"})
+        await dbs.commit()
+        job = await jobs.claim(dbs)
+    assert job.kind == "process_session"

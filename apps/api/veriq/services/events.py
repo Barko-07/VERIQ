@@ -7,13 +7,27 @@ import time
 import uuid
 
 import httpx
-from sqlalchemy import select
+from fastapi import HTTPException
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
 from ..models import Tenant, VerificationSession, WebhookEndpoint
 from ..security import netcheck, webhooks_sig
 from . import jobs, vault
+
+
+# Per tenant and mode (audit V5): each endpoint multiplies every event into delivery jobs on
+# the shared worker, so an unbounded number let one tenant stall everyone.
+MAX_ENDPOINTS = 5
+DELIVERY_TIMEOUT = 5  # seconds
+
+
+async def ensure_endpoint_capacity(db: AsyncSession, tenant_id, env: str) -> None:  # noqa: ANN001
+    n = await db.scalar(select(func.count()).select_from(WebhookEndpoint).where(
+        WebhookEndpoint.tenant_id == tenant_id, WebhookEndpoint.env == env))
+    if n >= MAX_ENDPOINTS:
+        raise HTTPException(409, f"webhook_endpoint_limit:{MAX_ENDPOINTS}")
 
 
 async def emit(db: AsyncSession, s: VerificationSession, event_type: str) -> None:
@@ -58,7 +72,7 @@ async def deliver(db: AsyncSession, payload: dict) -> None:
         "Veriq-Signature": webhooks_sig.sign(secret, body),
         "Veriq-Event-Id": payload["event"]["id"],
     }
-    async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+    async with httpx.AsyncClient(timeout=DELIVERY_TIMEOUT, follow_redirects=False) as client:
         r = await client.post(ep.url, content=body, headers=headers)
     if not 200 <= r.status_code < 300:
         raise RuntimeError(f"webhook endpoint returned {r.status_code}")
