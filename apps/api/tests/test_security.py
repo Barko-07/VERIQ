@@ -111,3 +111,16 @@ def test_rejects_huge_pixel_count_before_decoding():
     assert len(buf.getvalue()) < 1_000_000
     with pytest.raises(ImageRejected, match="image_too_large"):
         sanitize_image(buf.getvalue(), max_bytes=10 * 2**20)
+
+
+async def test_openapi_hidden_in_production(monkeypatch):
+    """Audit V14: /docs was off in production but the full schema stayed public."""
+    import httpx
+
+    from veriq.config import get_settings
+    from veriq.main import create_app
+    monkeypatch.setattr(get_settings(), "env", "production")
+    app = create_app()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        assert (await c.get("/openapi.json")).status_code == 404
+        assert (await c.get("/docs")).status_code == 404

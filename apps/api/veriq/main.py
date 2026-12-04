@@ -31,6 +31,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
         docs_url=None if settings.is_production else "/docs",
         redoc_url=None if settings.is_production else "/redoc",
+        openapi_url=None if settings.is_production else "/openapi.json",  # audit V14
     )
     # Browser apps (verify, console) normally reach the API through their own /api proxy
     # (same origin). CORS is only opened for the configured dev origins.
