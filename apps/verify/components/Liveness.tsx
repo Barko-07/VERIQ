@@ -18,8 +18,13 @@ const SETTLE_MS = 1200;      // time to turn after the prompt appears
 const FRAME_GAP_MS = 300;
 const FRAMES_PER_STEP = 3;
 const MAX_SIDE = 960;
+const STEP_MS = SETTLE_MS + FRAMES_PER_STEP * FRAME_GAP_MS;
+const CAPTURE_SHARE = 90;  // % reached when all frames are taken; the server check fills the rest
+const DONE_PAUSE_MS = 700; // let the user see 100% before moving on
+// Oval outline starting at the top, clockwise (viewBox 300x400, same 3:4 box as the oval).
+const OVAL = "M150,3 A147,197 0 1,1 150,397 A147,197 0 1,1 150,3";
 
-type Phase = "idle" | "running" | "checking" | "retry" | "failed" | "nocamera";
+type Phase = "idle" | "running" | "checking" | "done" | "retry" | "failed" | "nocamera";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -33,6 +38,26 @@ export function Liveness({ t, start, submit, onPassed, onFinal, onError }: Props
   const stream = useRef<MediaStream | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
   const [prompt, setPrompt] = useState<LivenessStep | null>(null);
+  const [progress, setProgress] = useState(0);
+  const raf = useRef<number | null>(null);
+
+  const stopProgress = useCallback(() => {
+    if (raf.current !== null) cancelAnimationFrame(raf.current);
+    raf.current = null;
+  }, []);
+
+  /** Fill the ring smoothly over the expected capture time, up to CAPTURE_SHARE. */
+  const runProgress = useCallback((steps: number) => {
+    stopProgress();
+    const t0 = performance.now();
+    const total = steps * STEP_MS;
+    const tick = () => {
+      const pct = Math.min(CAPTURE_SHARE, ((performance.now() - t0) / total) * CAPTURE_SHARE);
+      setProgress(pct);
+      if (pct < CAPTURE_SHARE) raf.current = requestAnimationFrame(tick);
+    };
+    raf.current = requestAnimationFrame(tick);
+  }, [stopProgress]);
 
   const stop = useCallback(() => {
     stream.current?.getTracks().forEach((tr) => tr.stop());
@@ -61,8 +86,8 @@ export function Liveness({ t, start, submit, onPassed, onFinal, onError }: Props
         setPhase("nocamera");
       }
     })();
-    return () => { cancelled = true; stop(); };
-  }, [stop]);
+    return () => { cancelled = true; stop(); stopProgress(); };
+  }, [stop, stopProgress]);
 
   function grab(): Promise<Blob | null> {
     const v = video.current;
@@ -77,8 +102,10 @@ export function Liveness({ t, start, submit, onPassed, onFinal, onError }: Props
 
   async function runChallenge() {
     setPhase("running");
+    setProgress(0);
     try {
       const ch = await start();
+      runProgress(ch.steps.length);
       const frames: { label: string; blob: Blob }[] = [];
       for (const step of ch.steps) {
         setPrompt(step);
@@ -90,13 +117,19 @@ export function Liveness({ t, start, submit, onPassed, onFinal, onError }: Props
         }
       }
       setPrompt(null);
+      stopProgress();
+      setProgress(CAPTURE_SHARE);
       setPhase("checking");
       const out = await submit(ch.challenge_id, frames);
       if (out.status === "passed" || (out.status === "inconclusive" && !out.retry)) {
         // Inconclusive with no attempts left: the selfie was kept, a reviewer decides.
+        setProgress(100);
+        setPhase("done");
+        await sleep(DONE_PAUSE_MS);
         stop();
         onPassed();
       } else if (out.retry) {
+        setProgress(0);
         setPhase("retry");
       } else {
         // Last attempt failed: the server has declined the session.
@@ -105,6 +138,8 @@ export function Liveness({ t, start, submit, onPassed, onFinal, onError }: Props
         onFinal();
       }
     } catch (e) {
+      stopProgress();
+      setProgress(0);
       setPrompt(null);
       setPhase("retry");
       onError(e);
@@ -116,6 +151,7 @@ export function Liveness({ t, start, submit, onPassed, onFinal, onError }: Props
   const promptText = prompt ? PROMPTS[prompt] : null;
   // The preview is mirrored, so "turn left" points left on screen too.
   const arrow = prompt ? ARROWS[prompt] ?? null : null;
+  const showPct = phase === "running" || phase === "checking" || phase === "done";
   const primary =
     "h-14 w-full rounded-xl bg-guilloche text-lg font-medium text-white transition-colors hover:bg-guilloche-deep disabled:opacity-60";
 
@@ -129,8 +165,28 @@ export function Liveness({ t, start, submit, onPassed, onFinal, onError }: Props
         <div className="aspect-[3/4]">
           <video ref={video} playsInline muted className="h-full w-full -scale-x-100 object-cover" />
         </div>
-        <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="aspect-[3/4] w-[58%] rounded-[50%] border-[3px] border-white/90 shadow-[0_0_0_200vmax_rgb(20_33_61/0.55)]" />
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <div className="relative aspect-[3/4] w-[58%] rounded-[50%] shadow-[0_0_0_200vmax_rgb(20_33_61/0.55)]">
+            <svg viewBox="0 0 300 400" className="absolute inset-0 h-full w-full overflow-visible" aria-hidden>
+              {/* No vector-effect here: browsers ignore pathLength with non-scaling-stroke. The box is
+                  always 3:4 like the viewBox, so the stroke scales evenly anyway. */}
+              <path d={OVAL} fill="none" stroke="rgb(255 255 255 / 0.9)" strokeWidth="4" />
+              <path
+                d={OVAL} fill="none" pathLength={100} strokeDasharray="100" strokeDashoffset={100 - progress}
+                stroke="var(--color-live)" strokeWidth="10" strokeLinecap="round"
+                style={{ opacity: progress > 0 ? 1 : 0, transition: "opacity 200ms ease-out" }}
+              />
+            </svg>
+            {showPct && (
+              <div
+                role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress)}
+                aria-label={t.livenessTitle}
+                className="absolute -top-3 left-1/2 -translate-x-1/2 -translate-y-full rounded-full bg-ink/80 px-3.5 py-1 text-lg font-semibold tabular-nums text-live-text"
+              >
+                {Math.round(progress)}%
+              </div>
+            )}
+          </div>
         </div>
         {arrow && (
           <svg aria-hidden width="72" height="72" viewBox="0 0 24 24" className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-white drop-shadow">
