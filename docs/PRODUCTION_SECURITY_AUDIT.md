@@ -4,7 +4,7 @@
 > Audience: the Anjir Pay backend team, compliance, and whoever signs off on a live launch.
 > Type: audit only. No code was changed.
 
-## 0. Fix status (updated 2026-12-03)
+## 0. Fix status (updated 2026-12-04)
 
 | ID | Status | Commit | Proof (test seen failing first) |
 |---|---|---|---|
@@ -13,7 +13,19 @@
 | V3 | Fixed | `5844050` | `test_otp_attempt_limit_holds_under_concurrency` (before: 28 of 30 guesses evaluated), `test_otp_send_cooldown_holds_under_concurrency` (before: 10 of 10 sends), `test_otp_resend_allowed_after_cooldown` |
 | V4 | Fixed | `2389c7e` | `test_concurrent_reviews_record_one_decision` (before: both reviewers got 200) |
 | V6 | Fixed | `79ea8b9` | `test_rejects_huge_pixel_count_before_decoding`, `test_upload_decodes_off_the_event_loop` |
-| others | Open | | |
+| V5 | Fixed | `fd61186` | `test_webhook_endpoint_limit_per_mode`, `test_claim_prefers_verification_over_webhook_backlog` |
+| V8 | **Fixed (needs deploy check)** | `56f15f5` | `test_successful_logins_do_not_consume_failure_budget`, `test_failed_logins_are_limited`, `test_failures_on_one_account_do_not_lock_another` |
+| V9 | Fixed | `fa3f59a` | `test_retention_purges_pii_of_old_decided_sessions`, `test_retention_drops_old_finished_jobs`, `test_erasure_endpoint_removes_pii_and_images` |
+| V10 | Fixed | `31bac1d` | `test_audit_chain_rewritten_without_key_is_detected`; Postgres trigger checked on a throwaway postgres:17.6 container (UPDATE/DELETE/TRUNCATE refused, even for the superuser) |
+| V11 | Fixed | `5358ff9` | `test_country_not_accepted_flagged`, `test_id_card_nationality_must_match_issuer`, `test_tenant_country_list_enforced` |
+| V18, V13 | Fixed | `539d457` | Checked on a throwaway Postgres: the app role can't change audit rows, create tables or touch `alembic_version`. Compose: only `migrate` gets the superuser password; Caddy gets only the three domains. |
+| V14 | Fixed | `ed1bfbd` | `test_openapi_hidden_in_production` |
+| T5 | **Scripts written; full cycle untested** | `909889b` | Encryption, checksum and wrong-key steps tested locally. See `docs/BACKUP_AND_RECOVERY.md`. |
+| V2, V12, V15–V17, V19–V22, T2 | Open | | |
+
+**V8 note.** The per-IP limit only sees real client addresses if the verify and console Next.js proxies pass `X-Forwarded-For` on to the API. Check this on the deployed stack: log in with a wrong password from two different networks and confirm that the API logs two different addresses.
+
+**V10 note.** The chain is now keyed with a key derived from the master key. Audit rows written before this change were hashed the old way, so `verify-audit` reports them as broken. Start production with an empty audit table.
 
 **V1 note.** The front check looks for the MRZ document number or PINFL anywhere in the OCR text of the front. It has been tested with stubs, not on real Uzbek ID cards. If OCR misses the printed number on a genuine card, the session goes to review (`document_sides_mismatch`): that costs reviewer time, never a wrong approval. Measure the rate on real cards before relying on it, and still keep live auto-approval off until V2 is fixed.
 
