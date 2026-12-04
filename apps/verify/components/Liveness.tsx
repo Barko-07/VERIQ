@@ -24,7 +24,7 @@ type Phase = "idle" | "running" | "checking" | "retry" | "failed" | "nocamera";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * Active liveness: the server picks a random order of head turns; we show each prompt and
+ * Active liveness: the server picks a random order of head moves (left, right, up); we show each prompt and
  * grab a few frames from the live camera. There is no file upload here on purpose: a photo
  * from the gallery could be anyone's.
  */
@@ -111,9 +111,11 @@ export function Liveness({ t, start, submit, onPassed, onFinal, onError }: Props
     }
   }
 
-  const promptText = prompt === "left" ? t.turnLeft : prompt === "right" ? t.turnRight : prompt === "center" ? t.lookStraight : null;
+  const PROMPTS: Record<LivenessStep, string> = { left: t.turnLeft, right: t.turnRight, up: t.lookUp, center: t.lookStraight };
+  const ARROWS: Partial<Record<LivenessStep, string>> = { left: "M15 6l-6 6 6 6", right: "M9 6l6 6-6 6", up: "M6 15l6-6 6 6" };
+  const promptText = prompt ? PROMPTS[prompt] : null;
   // The preview is mirrored, so "turn left" points left on screen too.
-  const arrow = prompt === "left" ? "M15 6l-6 6 6 6" : prompt === "right" ? "M9 6l6 6-6 6" : null;
+  const arrow = prompt ? ARROWS[prompt] ?? null : null;
   const primary =
     "h-14 w-full rounded-xl bg-guilloche text-lg font-medium text-white transition-colors hover:bg-guilloche-deep disabled:opacity-60";
 

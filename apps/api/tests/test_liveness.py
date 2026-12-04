@@ -4,6 +4,7 @@ import pytest
 from veriq.services.liveness import (
     LivenessResult,
     NoLiveness,
+    estimate_pitch,
     estimate_yaw,
     evaluate_challenge,
     get_liveness_provider,
@@ -11,14 +12,16 @@ from veriq.services.liveness import (
 )
 
 
-def face_row(yaw: float, size: float = 200.0) -> np.ndarray:
+def face_row(yaw: float, size: float = 200.0, up: float = 0.0) -> np.ndarray:
     """A YuNet-style row: x, y, w, h, right eye, left eye, nose, mouth corners, score.
-    Eye distance 100 px; the nose is shifted by yaw * 100 px from the eyes' midpoint."""
+    Eye distance 100 px; the nose is shifted by yaw * 100 px from the eyes' midpoint.
+    Eyes-to-mouth is 100 px and the nose sits halfway (pitch ratio 0.5); `up` moves the
+    nose up by up * 100 px, as raising the head does."""
     r = np.zeros(15, dtype=np.float32)
     r[0:4] = (100, 100, size, size)
     r[4:6] = (150, 150)   # right eye (on the image's left)
     r[6:8] = (250, 150)   # left eye
-    r[8:10] = (200 + yaw * 100, 200)
+    r[8:10] = (200 + yaw * 100, 200 - up * 100)
     r[10:14] = (160, 250, 240, 250)
     r[14] = 0.95
     return r
@@ -167,3 +170,54 @@ def test_providers():
     assert get_liveness_provider("none").evaluate([], []).status == "not_configured"
     with pytest.raises(ValueError):
         get_liveness_provider("nope")
+
+
+# --- "look up" step -------------------------------------------------------------------
+
+STEPS4 = ["center", "left", "up", "right"]
+
+
+def frames4(up_value=0.12, center_up=0.0, n=3):
+    rows = {"center": face_row(0.0, up=center_up), "left": face_row(0.25, up=center_up),
+            "right": face_row(-0.25, up=center_up), "up": face_row(0.0, up=up_value)}
+    return [(s, {"faces": [rows[s]], "emb": SAME}) for s in STEPS4 for _ in range(n)]
+
+
+def test_estimate_pitch():
+    assert estimate_pitch(face_row(0.0)) == pytest.approx(0.5)
+    assert estimate_pitch(face_row(0.0, up=0.1)) == pytest.approx(0.4)
+    # in-plane rotation (head or photo tilted sideways) doesn't change it
+    assert estimate_pitch(rotate_row(face_row(0.0, up=0.1), 10)) == pytest.approx(0.4, abs=1e-4)
+
+
+def test_passes_with_look_up_step():
+    r = evaluate_challenge(STEPS4, frames4(), FakeEngine())
+    assert r.status == "passed", r.reasons
+    assert r.details["pose_hits"]["up"] == 3
+
+
+def test_look_up_not_met_when_head_barely_moves():
+    r = evaluate_challenge(STEPS4, frames4(up_value=0.03), FakeEngine())
+    assert r.status == "failed"
+    assert r.reasons == ["pose_up_not_met"]
+
+
+def test_look_up_measured_from_users_own_center():
+    # This face "looks straight" with the nose a bit low (ratio 0.55): +0.10 from there is a raise.
+    assert evaluate_challenge(STEPS4, frames4(up_value=0.05, center_up=-0.05), FakeEngine()).status == "passed"
+    # ...and the same absolute position is no raise for a face whose centre is already there.
+    r = evaluate_challenge(STEPS4, frames4(up_value=0.05, center_up=0.05), FakeEngine())
+    assert "pose_up_not_met" in r.reasons
+
+
+def test_photo_tilted_backwards_fails_look_up():
+    # A flat photo tipped back is squeezed evenly top to bottom: the nose stays halfway.
+    frames = [(s, {"faces": [face_row({"left": 0.25, "right": -0.25}.get(s, 0.0))], "emb": SAME})
+              for s in STEPS4 for _ in range(3)]
+    r = evaluate_challenge(STEPS4, frames, FakeEngine())
+    assert "pose_up_not_met" in r.reasons
+
+
+def test_looking_down_is_not_up():
+    r = evaluate_challenge(STEPS4, frames4(up_value=-0.15), FakeEngine())
+    assert "pose_up_not_met" in r.reasons

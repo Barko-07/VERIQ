@@ -65,7 +65,7 @@ async def test_liveness_start_returns_center_first(app_client, tenant, liveness_
     s = await create_session(app_client, tenant["test"])
     ch = await start(app_client, s["client_token"])
     assert ch["steps"][0] == "center"
-    assert sorted(ch["steps"]) == ["center", "left", "right"]
+    assert sorted(ch["steps"]) == ["center", "left", "right", "up"]
     assert ch["expires_in"] == 90 and len(ch["challenge_id"]) >= 16
 
 

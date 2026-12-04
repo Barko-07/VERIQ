@@ -14,6 +14,9 @@ the live camera. Here we check, frame by frame:
    nose's horizontal offset from the eyes' midpoint, divided by the eye distance. A real
    head turning shifts the nose relative to the eyes. A flat photo tilted or turned keeps
    that ratio nearly constant, because the whole picture is squeezed evenly;
+   "Look up" uses pitch the same way: where the nose sits between the eye line and the
+   mouth (0 = on the eyes, 1 = on the mouth). Raising the head moves the nose tip towards
+   the eyes; a flat photo tipped back is squeezed evenly, so the ratio stays put;
 3. the same person in every frame (no swapping faces between steps).
 
 A certified vendor SDK can replace this behind the same interface.
@@ -26,9 +29,13 @@ from typing import Any, Protocol
 
 import numpy as np
 
-STEPS = ("center", "left", "right")
+STEPS = ("center", "left", "right", "up")
 YAW_TURN = 0.18      # yaw change from the user's own centre needed for a head turn
 YAW_CENTER = 0.12    # |yaw| allowed when looking straight
+# Pitch drop from the user's own centre needed for "look up". A 3D face model gives ~0.07
+# at 10 degrees and ~0.11 at 15 degrees; LFW frontal faces sit at 0.58 (p5-p95: 0.52-0.63).
+# Re-check on real sessions: too strict means retries, too loose lets nods through.
+PITCH_UP = 0.08
 SAME_PERSON = 0.50   # SFace cosine similarity between frames of one session
 MAX_ROLL_DEG = 15.0  # frames with the eye line tilted more than this don't count as any pose
 MIN_FRAMES_PER_STEP = 2
@@ -70,6 +77,26 @@ def estimate_yaw(face: np.ndarray) -> float | None:
     return float(np.dot(nose - (re + le) / 2, eye / dist) / dist)
 
 
+def estimate_pitch(face: np.ndarray) -> float | None:
+    """Where the nose sits between the eye line (0) and the mouth (1), measured
+    perpendicular to the eye line, so a sideways tilt of the head or photo doesn't change it.
+    Smaller = head raised. None when the landmarks are degenerate."""
+    re = np.array([face[4], face[5]], dtype=np.float64)
+    le = np.array([face[6], face[7]], dtype=np.float64)
+    nose = np.array([face[8], face[9]], dtype=np.float64)
+    mouth = (np.array([face[10], face[11]], dtype=np.float64) + np.array([face[12], face[13]], dtype=np.float64)) / 2
+    eye = le - re
+    dist = float(np.hypot(*eye))
+    if dist < 1.0:
+        return None
+    down = np.array([-eye[1], eye[0]]) / dist  # perpendicular to the eye line, pointing to the mouth
+    mid = (re + le) / 2
+    span = float(np.dot(mouth - mid, down))
+    if span < 1.0:
+        return None
+    return float(np.dot(nose - mid, down) / span)
+
+
 def _pose_ok(step: str, yaw: float, baseline: float) -> bool:
     """Turns are measured from the user's own 'look straight' yaw: landmarks are rarely
     perfectly symmetric (measured on LFW: median |yaw| of near-frontal photos is ~0.09)."""
@@ -86,6 +113,7 @@ def evaluate_challenge(steps: list[str], frames: list[Frame], engine) -> Livenes
     reasons: list[str] = []
     yaws: list[float | None] = []
     seen: list[tuple[str, float]] = []  # (step, yaw) of frames with a face
+    pitches: list[tuple[str, float, float]] = []  # (step, yaw, pitch)
     embeddings = []
     ref = None
     for step, img in frames[:MAX_FRAMES]:
@@ -102,6 +130,9 @@ def evaluate_challenge(steps: list[str], frames: list[Frame], engine) -> Livenes
         yaws.append(round(yaw, 3) if yaw is not None else None)
         if yaw is not None:
             seen.append((step, yaw))
+            pitch = estimate_pitch(face)
+            if pitch is not None:
+                pitches.append((step, yaw, pitch))
         emb = engine.embed(img, face)
         if ref is None and step == "center" and len(faces) == 1:
             ref = emb
@@ -111,8 +142,14 @@ def evaluate_challenge(steps: list[str], frames: list[Frame], engine) -> Livenes
     baseline = float(np.median(centers)) if centers else 0.0
     hits = {s: 0 for s in steps}
     for st, y in seen:
-        if st in hits and _pose_ok(st, y, baseline):
+        if st in hits and st != "up" and _pose_ok(st, y, baseline):
             hits[st] += 1
+    center_p = [p for st, y, p in pitches if st == "center" and abs(y) < YAW_CENTER]
+    pitch_base = float(np.median(center_p)) if center_p else None
+    if "up" in hits and pitch_base is not None:
+        # Raised, and not turned sideways at the same time (a turn also moves the landmarks).
+        hits["up"] = sum(1 for st, y, p in pitches
+                         if st == "up" and abs(y - baseline) < YAW_TURN and pitch_base - p > PITCH_UP)
 
     for s in steps:
         if hits[s] < MIN_FRAMES_PER_STEP:
@@ -124,7 +161,8 @@ def evaluate_challenge(steps: list[str], frames: list[Frame], engine) -> Livenes
         if min_sim < SAME_PERSON:
             reasons.append("identity_changed")
 
-    details = {"yaw": yaws, "baseline": round(baseline, 3), "frames": len(frames[:MAX_FRAMES]), "pose_hits": hits,
+    details = {"yaw": yaws, "baseline": round(baseline, 3),
+               "pitch_baseline": round(pitch_base, 3) if pitch_base is not None else None, "frames": len(frames[:MAX_FRAMES]), "pose_hits": hits,
                "min_similarity": round(min_sim, 3) if min_sim is not None else None}
     if not reasons:
         return LivenessResult("passed", [], details)

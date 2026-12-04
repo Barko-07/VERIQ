@@ -18,7 +18,7 @@
 Enable it with `VERIQ_LIVENESS_PROVIDER=veriq_basic` (default `none`).
 
 **Flow**
-1. `POST /client/liveness/start`: the server picks a random order of head turns, always starting with "look straight" (for example: straight → right → left). Each challenge is single-use and valid for 90 seconds. There are 3 attempts per session.
+1. `POST /client/liveness/start`: the server picks a random order of head moves (left, right, up), always starting with "look straight" (for example: straight → up → right → left). Each challenge is single-use and valid for 90 seconds. There are 3 attempts per session.
 2. The hosted page opens the **live front camera** and shows each instruction. About 1.2 s after each prompt it grabs 3 frames. The page offers no file upload for the face step. A custom HTTP client can still post any images to the API (see "does not stop").
 3. `POST /client/liveness` sends the frames with their step labels. The challenge is atomically marked used before checking, so it can't be replayed. All writes to the liveness state are compare-and-set, so parallel requests can't reset the attempt counter.
 
@@ -28,6 +28,7 @@ Enable it with `VERIQ_LIVENESS_PROVIDER=veriq_basic` (default `none`).
 |---|---|---|
 | One face only | YuNet face detector | someone holding a photo next to their face, helpers |
 | Head pose follows the instructions | Yaw = the nose's offset from the eyes' midpoint, measured **along the eye line** (so rotating the image doesn't count) ÷ eye distance (YuNet landmarks). Frames whose eye line is tilted more than **15°** count as no pose. "Left"/"right" must move at least **0.18** from the user's own "straight" value; "straight" must be within **0.12**. | still photos and frozen screens. Turning a flat photo away squeezes the whole picture evenly, and rotating it in its own plane is removed by measuring along the eye line, so neither looks like a head turn. |
+| Head raised for "look up" | Pitch = where the nose sits between the eye line (0) and the mouth (1), measured perpendicular to the eye line. "Up" must drop at least **0.08** below the user's own "straight" value (a 3D face model gives ~0.07 at 10° and ~0.11 at 15°; LFW frontal faces: median 0.58, p5–p95 0.52–0.63), without a sideways turn at the same time. | a photo tipped back (squeezed evenly top to bottom, so the ratio stays put), and replaying a set of ordinary photos: few everyday photos show a raised head. |
 | Random order | server-chosen, unknown in advance | pre-recorded videos that turn in a fixed order (partly) |
 | Same person throughout | SFace embedding of every frame vs the first "straight" frame, cosine ≥ **0.50** | swapping faces or people between steps |
 
@@ -50,7 +51,7 @@ The best "straight" frame becomes the selfie used for the face match, so the mat
 
 **Photo-attack test on real models:** 40 real face photos (LFW), shown upright for "straight" and then rotated by hand ±12°, ±20°, ±25° and ±30° for "left"/"right", both directions. **0 of 320 attempts passed.** Before eye-line correction, 11 of 40 passed at ±25°; this was found in the code review and fixed.
 
-**Calibration note:** thresholds were checked against 600 LFW photos (median |yaw| of everyday photos is 0.09, hence the 0.12 "straight" limit and turns measured relative to the user's own centre). They have **not** been calibrated on real phone sessions yet. Collect 100–200 consented real sessions and check how many genuine users fail, before turning auto-approval on in live mode.
+**Calibration note:** thresholds were checked against 600 LFW photos (median |yaw| of everyday photos is 0.09, hence the 0.12 "straight" limit and turns measured relative to the user's own centre). The "look up" limit (0.08) comes from a 3D face model, not from real sessions. None of them have been calibrated on real phone sessions yet. Collect 100–200 consented real sessions and check how many genuine users fail, before turning auto-approval on in live mode.
 
 **What's needed for production-grade liveness**
 - A **licensed, certified SDK** (iBeta ISO 30107-3 Level 2: FaceTec, iProov, Regula, etc.), plugged in behind `get_liveness_provider()`. The interface is ready: `evaluate(steps, frames) -> LivenessResult` and `pick_selfie(frames)`.

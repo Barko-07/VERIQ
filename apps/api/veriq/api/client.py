@@ -169,7 +169,7 @@ async def liveness_start(ctx: ClientCtx, db: DB, settings: SettingsDep) -> dict:
     s = require_editable(ctx)
     if settings.liveness_provider == "none":
         raise HTTPException(409, "liveness_not_enabled")
-    turns = ["left", "right"]
+    turns = ["left", "right", "up"]
     secrets.SystemRandom().shuffle(turns)
     steps = ["center", *turns]
 

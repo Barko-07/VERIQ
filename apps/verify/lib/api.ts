@@ -17,7 +17,7 @@ export type SessionState = {
   redirect_url: string | null;
 };
 
-export type LivenessStep = "center" | "left" | "right";
+export type LivenessStep = "center" | "left" | "right" | "up";
 export type LivenessChallenge = { challenge_id: string; steps: LivenessStep[]; expires_in: number };
 export type LivenessOutcome = { status: "passed" | "failed" | "inconclusive"; reasons: string[]; retry: boolean };
 
