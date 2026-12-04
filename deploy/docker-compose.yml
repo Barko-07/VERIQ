@@ -10,11 +10,28 @@ services:
       POSTGRES_DB: veriq
       POSTGRES_USER: veriq
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
-    volumes: [pgdata:/var/lib/postgresql/data]
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # creates the non-superuser app role on first start (audit V18)
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U veriq"]
       interval: 5s
       retries: 10
+    networks: [internal]
+
+  # One-shot: applies migrations as the schema owner, then exits. Only this container
+  # knows the superuser password (audit V18).
+  migrate:
+    build: ../apps/api
+    restart: "no"
+    env_file: .env
+    environment:
+      VERIQ_DATABASE_URL: postgresql+asyncpg://veriq_app:${POSTGRES_APP_PASSWORD}@db:5432/veriq
+      VERIQ_MIGRATION_DATABASE_URL: postgresql+asyncpg://veriq:${POSTGRES_PASSWORD}@db:5432/veriq
+    command: ["alembic", "upgrade", "head"]
+    depends_on: { db: { condition: service_healthy } }
     networks: [internal]
 
   api:
@@ -22,12 +39,14 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      VERIQ_DATABASE_URL: postgresql+asyncpg://veriq:${POSTGRES_PASSWORD}@db:5432/veriq
+      VERIQ_DATABASE_URL: postgresql+asyncpg://veriq_app:${POSTGRES_APP_PASSWORD}@db:5432/veriq
+      POSTGRES_PASSWORD: ""   # .env carries it; this container must not
       # Caddy, plus the verify and console apps, which proxy /api/* to the API and pass the
       # client address on in X-Forwarded-For (audit V8: otherwise all staff share one IP).
       FORWARDED_ALLOW_IPS: 172.28.0.10,172.28.0.11,172.28.0.12
+    command: ["uvicorn", "veriq.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
     volumes: [storage:/data/storage]
-    depends_on: { db: { condition: service_healthy } }
+    depends_on: { migrate: { condition: service_completed_successfully } }
     networks: [internal, egress]   # egress: SMS provider
 
   worker:
@@ -35,7 +54,8 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      VERIQ_DATABASE_URL: postgresql+asyncpg://veriq:${POSTGRES_PASSWORD}@db:5432/veriq
+      VERIQ_DATABASE_URL: postgresql+asyncpg://veriq_app:${POSTGRES_APP_PASSWORD}@db:5432/veriq
+      POSTGRES_PASSWORD: ""   # .env carries it; this container must not
     command: ["python", "-m", "veriq.worker"]
     volumes: [storage:/data/storage]
     depends_on: [api]
@@ -59,7 +79,11 @@ services:
     image: caddy:2.10.2-alpine
     restart: unless-stopped
     ports: ["80:80", "443:443"]
-    env_file: .env
+    # Only what the Caddyfile needs: the internet-facing container gets no secrets (audit V13).
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?set API_DOMAIN}
+      VERIFY_DOMAIN: ${VERIFY_DOMAIN:?set VERIFY_DOMAIN}
+      CONSOLE_DOMAIN: ${CONSOLE_DOMAIN:?set CONSOLE_DOMAIN}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

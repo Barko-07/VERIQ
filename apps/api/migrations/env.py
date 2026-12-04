@@ -1,3 +1,4 @@
+import os
 import asyncio
 from logging.config import fileConfig
 
@@ -24,7 +25,8 @@ from veriq.config import get_settings
 from veriq.db import Base
 from veriq import models  # noqa: F401
 
-config.set_main_option("sqlalchemy.url", get_settings().database_url)
+# Migrations may run as a different (schema-owning) role than the app (audit V18).
+config.set_main_option("sqlalchemy.url", os.environ.get("VERIQ_MIGRATION_DATABASE_URL") or get_settings().database_url)
 target_metadata = Base.metadata
 
 # other values from the config, defined by the needs of env.py,

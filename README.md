@@ -88,11 +88,17 @@ See [deploy/](deploy/). Short version, on the server (Ubuntu + Docker):
 
 ```bash
 cd deploy
-cp .env.example .env            # fill in domains, DB password, Eskiz credentials
-docker compose run --rm api python -m veriq.cli gen-keys   # paste into .env
-docker compose up -d --build
+cp .env.example .env            # fill in domains, both DB passwords, Eskiz credentials
+docker compose run --rm --no-deps api python -m veriq.cli gen-keys   # paste into .env
+docker compose up -d --build    # "migrate" applies migrations once, then api/worker start
 docker compose exec api python -m veriq.cli create-tenant "Anjir Pay" --owner-email you@anjirpay.uz
+docker compose exec api python -m veriq.cli set-countries <tenant_id> UZB
 ```
+
+Database roles: the superuser (`POSTGRES_PASSWORD`) is used only by the one-shot `migrate`
+container. The API and worker connect as `veriq_app` (`POSTGRES_APP_PASSWORD`): no DDL, and
+`audit_events` is append-only. The role is created by `deploy/postgres-init/` when the
+database volume is first initialised.
 
 **Back up `VERIQ_MASTER_KEY` offline.** Without it, every stored image and document is unreadable.
 
