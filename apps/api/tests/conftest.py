@@ -18,6 +18,8 @@ os.environ.update(
     VERIQ_API_KEY_PEPPER=_k(),
     VERIQ_TOKEN_SECRET=_k(),
     VERIQ_OTP_KEY=_k(),
+    # Pin the defaults that a developer's apps/api/.env may change, so tests don't depend on it.
+    VERIQ_LIVENESS_PROVIDER="none",
 )
 
 import uuid  # noqa: E402
