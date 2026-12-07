@@ -74,3 +74,16 @@ async def test_erasure_endpoint_removes_pii_and_images(app_client, tenant):
     from .conftest import make_tenant
     other = await make_tenant("Other Co")
     assert (await c.delete(f"/v1/verification-sessions/{s['id']}/data", headers=auth(other["test"]))).status_code == 404
+
+
+async def test_retention_covers_every_terminal_status(app_client, tenant):
+    """A terminal status added to the lifecycle must not escape the PII purge."""
+    from veriq.services import lifecycle
+    from veriq.services.erasure import FINISHED
+
+    assert set(FINISHED) == lifecycle.TERMINAL
+    s = await create_session(app_client, tenant["test"])
+    await _age(s["id"], status="resubmission_required", days=400)
+    await housekeeping()
+    row = await _row(s["id"])
+    assert row.result_enc is None and row.review_note is None

@@ -6,10 +6,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Artifact, VerificationSession, utcnow
+from .lifecycle import TERMINAL
 from .storage import LocalStorage
 
-# Statuses whose data nobody needs to act on any more.
-FINISHED = ("approved", "declined", "canceled", "expired")
+# Statuses whose data nobody needs to act on any more: every terminal status of the
+# lifecycle, so a status added there can't silently escape retention.
+FINISHED = tuple(sorted(TERMINAL))
 
 # Kept on purpose: status, decision, reasons, scores (no PII), external_ref (the tenant's
 # own pseudonymous id) and doc_fingerprint (a keyed hash, needed for reuse detection).

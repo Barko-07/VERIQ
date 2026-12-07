@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import Settings, get_settings
 from ..db import get_db
 from ..models import ApiKey, StaffUser, Tenant, VerificationSession, as_utc, utcnow
+from ..services import lifecycle
 from ..security import keys, tokens
 
 DB = Annotated[AsyncSession, Depends(get_db)]
@@ -74,8 +75,10 @@ async def client_auth(
     s = await db.get(VerificationSession, uuid.UUID(claims["sub"]))
     if s is None or str(s.tenant_id) != claims["tid"]:
         raise _unauthorized("invalid_client_token")
-    if as_utc(s.expires_at) < utcnow() and s.status in ("created", "in_progress"):
-        s.status = "expired"
+    if as_utc(s.expires_at) < utcnow() and s.status in lifecycle.EDITABLE:
+        # Compare-and-set: a submit that won meanwhile keeps its "processing".
+        if not await lifecycle.move(db, s, "expired"):
+            await db.refresh(s)
         await db.commit()
     tenant = await db.get(Tenant, s.tenant_id)
     return ClientContext(session=s, tenant=tenant)
