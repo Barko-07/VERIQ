@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dict } from "@/lib/i18n";
+import { btnPrimary, btnSecondary, Icon } from "@/components/ui";
 
 type Props = {
   mode: "document" | "selfie";
@@ -100,21 +101,18 @@ export function Camera({ mode, t, busy, onConfirm }: Props) {
     if (f) void keep(f);
   }
 
-  const frame =
-    mode === "document"
-      ? "aspect-[85.6/54] w-[86%] rounded-[14px]"
-      : "aspect-[3/4] w-[58%] rounded-[50%]";
-  const primary =
-    "h-14 rounded-xl bg-guilloche text-lg font-medium text-white transition-colors hover:bg-guilloche-deep disabled:opacity-60";
-  const secondary = "h-12 rounded-xl border border-rule bg-sheet font-medium disabled:opacity-60";
+  // The same gate window as liveness: card-shaped for documents, 3:4 for the face.
+  const frame = mode === "document" ? "aspect-[85.6/54] w-[88%] rounded-[10px]" : "aspect-[3/4] w-[62%] rounded-[12px]";
+  const primary = btnPrimary;
+  const secondary = btnSecondary;
 
   return (
     <div>
-      <div className="guilloche relative overflow-hidden rounded-2xl bg-ink">
+      <div className="relative overflow-hidden rounded-xl bg-graphite-2">
         <div className={mode === "document" ? "aspect-[4/3]" : "aspect-[3/4]"}>
           {shot ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={shot.url} alt="" className="h-full w-full bg-ink object-contain" />
+            <img src={shot.url} alt="" className="h-full w-full bg-graphite-2 object-contain" />
           ) : live ? (
             <video
               ref={video}
@@ -124,17 +122,21 @@ export function Camera({ mode, t, busy, onConfirm }: Props) {
             />
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center text-white/90">
-              <svg aria-hidden width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
-                <path d="M4 8h3l2-3h6l2 3h3v11H4z" strokeLinejoin="round" />
-                <circle cx="12" cy="13" r="3.5" />
-              </svg>
+              <Icon name="camera" size={44} />
               <p className="max-w-[16rem] text-base">{live === false ? t.nativeHint : ""}</p>
             </div>
           )}
         </div>
         {!shot && live && (
           <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className={`${frame} border-[3px] border-white/90 shadow-[0_0_0_200vmax_rgb(20_33_61/0.55)]`} />
+            <div className={`${frame} relative shadow-[0_0_0_200vmax_rgb(27_34_40/0.5)]`}>
+              <div className="absolute inset-0 rounded-[inherit] border-2 border-white/55" />
+              {/* bright corner brackets: where the document's corners go */}
+              {["top-0 left-0 border-t-4 border-l-4 rounded-tl-[inherit]", "top-0 right-0 border-t-4 border-r-4 rounded-tr-[inherit]",
+                "bottom-0 left-0 border-b-4 border-l-4 rounded-bl-[inherit]", "right-0 bottom-0 border-r-4 border-b-4 rounded-br-[inherit]"].map((c) => (
+                <span key={c} className={`absolute size-7 border-signal ${c}`} />
+              ))}
+            </div>
           </div>
         )}
       </div>
@@ -156,6 +158,7 @@ export function Camera({ mode, t, busy, onConfirm }: Props) {
               onClick={() => (live ? captureFrame() : cameraInput.current?.click())}
               className={primary}
             >
+              <Icon name="camera" size={22} />
               {t.capture}
             </button>
             {/* No gallery for the face: a saved photo could be anyone's. */}

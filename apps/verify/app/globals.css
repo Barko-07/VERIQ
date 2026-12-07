@@ -1,39 +1,46 @@
 @import "tailwindcss";
 
+/* E-gate world: steel-grey ground, graphite shell, signal lamps. */
 @theme {
-  --color-ink: #14213d;
-  --color-ink-soft: #4a5670;
-  --color-paper: #f3f6f5;
-  --color-sheet: #ffffff;
-  --color-rule: #d3dcd8;
-  --color-guilloche: #1d6f64;
-  --color-guilloche-deep: #155249;
-  --color-seal: #a4262c;
-  --color-live: #22c55e; /* liveness progress ring, drawn over the dark camera view */
-  --color-live-text: #4ade80;
-  --color-amber: #7e5509; /* 5.2:1 on its own 10% tint; #9a6b12 failed AA (3.8:1) */
-  --font-sans: var(--font-onest), system-ui, sans-serif;
-  --font-mrz: var(--font-plex-mono), ui-monospace, monospace;
+  --color-steel: #eef1f0;        /* page ground */
+  --color-steel-deep: #e2e7e5;   /* pressed rows, track fills */
+  --color-panel: #ffffff;
+  --color-line: #d4dbd9;         /* hairline panel borders */
+  --color-graphite: #1b2228;     /* shell bar, primary action, body text */
+  --color-graphite-2: #2a343b;   /* hover, camera housing */
+  --color-muted: #56636b;        /* secondary text: 5.3:1 on steel, 6.1:1 on panel */
+  --color-signal: #14a35a;       /* cleared: fills, lamps, progress */
+  --color-signal-ink: #0b7a41;   /* green text on light grounds, 5.2:1 */
+  --color-amber: #e5a11c;        /* in progress: lamps only */
+  --color-amber-ink: #7a5206;    /* amber text, 5.6:1 on its 12% tint */
+  --color-alert: #b42318;        /* real failure only */
+  --font-sans: var(--font-golos), system-ui, sans-serif;
 }
 
-html { background: var(--color-paper); color: var(--color-ink); }
-body { font-family: var(--font-sans); font-size: 1.0625rem; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+html { background: var(--color-steel); color: var(--color-graphite); }
+body {
+  font-family: var(--font-sans);
+  font-size: 1.0625rem;
+  line-height: 1.5;
+  font-feature-settings: "tnum" 1;
+  -webkit-font-smoothing: antialiased;
+}
 
-:focus-visible { outline: 3px solid var(--color-guilloche); outline-offset: 2px; border-radius: 6px; }
+:focus-visible { outline: 3px solid var(--color-signal); outline-offset: 2px; border-radius: 6px; }
 /* Headings receive focus programmatically on step change; no ring needed there. */
 [tabindex="-1"]:focus { outline: none; }
 
-/* Guilloche-like hairline pattern used once, behind the capture frame. */
-.guilloche {
-  background-image:
-    repeating-radial-gradient(circle at 30% 120%, transparent 0 9px, rgb(29 111 100 / 0.07) 9px 10px),
-    repeating-radial-gradient(circle at 80% -20%, transparent 0 13px, rgb(20 33 61 / 0.05) 13px 14px);
-}
+::selection { background: rgb(20 163 90 / 0.22); color: var(--color-graphite); }
+input, textarea { caret-color: var(--color-signal); }
+input[type="checkbox"] { accent-color: var(--color-signal); }
 
-/* Reduced motion: stop looping and decorative animation, keep short state transitions as feedback. */
+/* A lamp: a lit dot with a soft halo, the world's one signature mark. */
+.lamp-dot { width: 0.75rem; height: 0.75rem; border-radius: 9999px; flex: none; transition: background-color 240ms ease-out, box-shadow 240ms ease-out; }
+.lamp-dot[data-state="idle"] { background: #b8c2bf; box-shadow: 0 0 0 4px rgb(184 194 191 / 0.25); }
+.lamp-dot[data-state="busy"] { background: var(--color-amber); box-shadow: 0 0 0 4px rgb(229 161 28 / 0.22); }
+.lamp-dot[data-state="ok"] { background: var(--color-signal); box-shadow: 0 0 0 4px rgb(20 163 90 / 0.2); }
+.lamp-dot[data-state="fail"] { background: var(--color-alert); box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); }
+
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
-
-::selection { background: rgb(29 111 100 / 0.22); color: var(--color-ink); }
-input, textarea { caret-color: var(--color-guilloche); }

@@ -3,15 +3,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Camera } from "@/components/Camera";
 import { Liveness } from "@/components/Liveness";
-import { MrzStrip } from "@/components/MrzStrip";
+import { btnLink, btnPrimary, h1, Icon, lead, StepRail } from "@/components/ui";
 import { ApiError, clientApi, safeRedirect, type SessionState } from "@/lib/api";
 import { dictionaries, errorText, type DocType, type Lang } from "@/lib/i18n";
 
 // Order agreed with Anjir Pay: phone first, then document, then face, then an immediate check.
 type Step = "loading" | "intro" | "phone" | "code" | "doctype" | "front" | "back" | "face" | "processing" | "done" | "closed";
 
-const MRZ_INDEX: Partial<Record<Step, number>> = {
-  intro: 0, phone: 1, code: 1, doctype: 2, front: 2, back: 2, face: 3, processing: 4,
+const STEP_INDEX: Partial<Record<Step, number>> = {
+  intro: 0, phone: 1, code: 1, doctype: 2, front: 2, back: 2, face: 3, processing: 4, done: 4,
 };
 const DOC_TYPES: DocType[] = ["passport", "id_card", "driving_licence", "residence_permit"];
 const BACK_REQUIRED: DocType[] = ["id_card", "driving_licence", "residence_permit"];
@@ -38,9 +38,9 @@ function storedLang(): Lang {
   return nav === "ru" ? "ru" : nav === "en" ? "en" : "uz";
 }
 
-const h1 = "text-[1.75rem] leading-tight font-semibold tracking-tight";
-const primaryBtn =
-  "h-14 w-full rounded-xl bg-guilloche text-lg font-medium text-white transition-colors hover:bg-guilloche-deep disabled:bg-rule disabled:text-ink-soft";
+const primaryBtn = btnPrimary;
+const field =
+  "mt-5 h-14 w-full rounded-lg border border-line bg-panel px-4 text-xl tracking-wide tabular-nums transition-colors focus:border-signal focus:outline-none focus-visible:outline-none focus:ring-3 focus:ring-signal/25";
 
 export default function VerifyPage({ params }: { params: Promise<{ id: string }> }) {
   const [id, setId] = useState<string | null>(null);
@@ -130,235 +130,243 @@ export default function VerifyPage({ params }: { params: Promise<{ id: string }>
   }
 
   const company = state?.company ?? "";
-  const mrzIndex = MRZ_INDEX[step];
+  const stepIndex = STEP_INDEX[step];
   const needsBack = BACK_REQUIRED.includes(docType);
+  const introIcons = ["phone", "doc", "face"] as const;
 
   return (
-    <main className="mx-auto flex min-h-dvh max-w-[440px] flex-col px-5 pt-5 pb-8">
-      <header className="flex items-center justify-between">
-        <span className="text-lg font-semibold tracking-tight">VERIQ</span>
-        <div className="flex gap-1 text-sm" role="group" aria-label="Language">
-          {(Object.keys(dictionaries) as Lang[]).map((l) => (
-            <button
-              key={l}
-              type="button"
-              onClick={() => changeLang(l)}
-              aria-pressed={lang === l}
-              className={`min-h-11 min-w-11 rounded-md px-2.5 ${lang === l ? "bg-ink text-white" : "text-ink-soft hover:text-ink"}`}
-            >
-              {l.toUpperCase()}
-            </button>
-          ))}
+    <div className="min-h-dvh">
+      <header className="bg-graphite text-white">
+        <div className="mx-auto flex h-14 max-w-[440px] items-center justify-between px-5">
+          <span className="text-[1.0625rem] font-bold tracking-[0.08em]">VERIQ</span>
+          <div className="flex rounded-md bg-white/8 p-0.5 text-sm" role="group" aria-label="Language">
+            {(Object.keys(dictionaries) as Lang[]).map((l) => (
+              <button
+                key={l}
+                type="button"
+                onClick={() => changeLang(l)}
+                aria-pressed={lang === l}
+                className={`min-h-10 min-w-11 rounded-[5px] px-2.5 font-medium transition-colors ${lang === l ? "bg-white text-graphite" : "text-white/75 hover:text-white"}`}
+              >
+                {l.toUpperCase()}
+              </button>
+            ))}
+          </div>
         </div>
       </header>
 
-      {state?.env === "test" && (
-        <p className="mt-4 rounded-lg border border-amber/40 bg-amber/10 px-3 py-2 text-sm text-amber">{t.sandbox}</p>
-      )}
-
-      <section className="mt-8 flex-1">
-        {step === "loading" && <p className="text-ink-soft">…</p>}
-
-        {step === "intro" && (
-          <>
-            <h1 ref={heading} tabIndex={-1} className={h1}>{t.introTitle(company)}</h1>
-            <p className="mt-4 text-ink-soft">{t.introBody}</p>
-            <ol className="mt-6 space-y-3">
-              {t.introList.map((item, i) => (
-                <li key={item} className="flex gap-3">
-                  <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full border border-guilloche text-sm text-guilloche">
-                    {i + 1}
-                  </span>
-                  <span>{item}</span>
-                </li>
-              ))}
-            </ol>
-            <label className="mt-8 flex gap-3 rounded-xl border border-rule bg-sheet p-4 text-[0.95rem] text-ink-soft">
-              <input
-                type="checkbox"
-                checked={consent}
-                onChange={(e) => setConsent(e.target.checked)}
-                className="mt-1 size-5 shrink-0 accent-guilloche"
-              />
-              <span>{t.consent}</span>
-            </label>
-            <button
-              type="button"
-              disabled={!consent}
-              onClick={() => setStep(state?.require_phone && !state.steps.phone ? "phone" : "doctype")}
-              className={`mt-6 ${primaryBtn}`}
-            >
-              {t.start}
-            </button>
-          </>
+      <main className="mx-auto flex max-w-[440px] flex-col px-5 pt-4 pb-10">
+        {stepIndex !== undefined && (
+          <div>
+            <p className="mb-2 text-sm text-muted tabular-nums">{t.stepOf(stepIndex + 1, 5, t.stepNames[stepIndex])}</p>
+            <StepRail current={step === "done" ? 5 : stepIndex} total={5} />
+          </div>
         )}
 
-        {step === "phone" && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              run(() => api!.sendCode(phone), (r) => { setSandbox(r.sandbox); setCode(""); setStep("code"); });
-            }}
-          >
-            <h1 ref={heading} tabIndex={-1} className={h1}>{t.phoneTitle}</h1>
-            <p className="mt-3 text-ink-soft">{t.phoneHint}</p>
-            <label htmlFor="phone" className="sr-only">{t.phoneTitle}</label>
-            <input
-              id="phone"
-              type="tel"
-              inputMode="tel"
-              autoComplete="tel"
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? "flow-error" : undefined}
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              className="mt-6 h-14 w-full rounded-xl border border-rule bg-sheet px-4 text-xl tracking-wide"
-            />
-            <button type="submit" disabled={busy} className={`mt-6 ${primaryBtn}`}>
-              {busy ? t.uploading : t.sendCode}
-            </button>
-          </form>
-        )}
-
-        {step === "code" && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              run(() => api!.verifyCode(code), () => setStep("doctype"));
-            }}
-          >
-            <h1 ref={heading} tabIndex={-1} className={h1}>{t.codeTitle}</h1>
-            <p className="mt-3 text-ink-soft">{t.codeHint(phone)}</p>
-            {sandbox && <p className="mt-2 text-sm text-amber">{t.sandboxHint}</p>}
-            <label htmlFor="otp" className="sr-only">{t.codeTitle}</label>
-            <input
-              id="otp"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              pattern="\d{6}"
-              maxLength={6}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? "flow-error" : undefined}
-              value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
-              className="mt-6 h-16 w-full rounded-xl border border-rule bg-sheet text-center font-mrz text-3xl tracking-[0.5em]"
-            />
-            <button type="submit" disabled={busy || code.length !== 6} className={`mt-6 ${primaryBtn}`}>
-              {busy ? t.uploading : t.confirm}
-            </button>
-            <div className="mt-2 flex justify-between text-[0.95rem]">
-              <button type="button" className="min-h-11 text-guilloche underline-offset-4 hover:underline" onClick={() => setStep("phone")}>
-                {t.changeNumber}
-              </button>
-              <button
-                type="button"
-                className="min-h-11 text-guilloche underline-offset-4 hover:underline"
-                onClick={() => run(() => api!.sendCode(phone), (r) => setSandbox(r.sandbox))}
-              >
-                {t.resend}
-              </button>
-            </div>
-          </form>
-        )}
-
-        {step === "doctype" && (
-          <>
-            <h1 ref={heading} tabIndex={-1} className={h1}>{t.docTypeTitle}</h1>
-            <div className="mt-6 divide-y divide-rule overflow-hidden rounded-xl border border-rule bg-sheet">
-              {DOC_TYPES.map((type) => (
-                <button
-                  key={type}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => chooseDocument(type)}
-                  className="flex w-full items-center justify-between px-5 py-5 text-left hover:bg-paper disabled:opacity-60"
-                >
-                  <span>
-                    <span className="block text-lg font-medium">{t.docTypes[type].title}</span>
-                    <span className="block text-[0.95rem] text-ink-soft">{t.docTypes[type].hint}</span>
-                  </span>
-                  <svg aria-hidden width="20" height="20" viewBox="0 0 20 20" className="shrink-0 text-ink-soft">
-                    <path d="M7 4l6 6-6 6" fill="none" stroke="currentColor" strokeWidth="2" />
-                  </svg>
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-
-        {(step === "front" || step === "back") && (
-          <>
-            <h1 ref={heading} tabIndex={-1} className={h1}>
-              {step === "front" ? t.frontTitle(docType) : t.backTitle(docType)}
-            </h1>
-            <p className="mt-3 mb-5 text-ink-soft">{t.docHint}</p>
-            <Camera
-              key={step}
-              mode="document"
-              t={t}
-              busy={busy}
-              onConfirm={(blob) =>
-                run(() => api!.uploadDocument(step, blob), () => setStep(step === "front" && needsBack ? "back" : "face"))
-              }
-            />
-            <BackLink label={t.back} onClick={() => setStep(step === "back" ? "front" : "doctype")} />
-          </>
-        )}
-
-        {step === "face" && (
-          <>
-            <h1 ref={heading} tabIndex={-1} className={h1}>{state?.liveness ? t.livenessTitle : t.faceTitle}</h1>
-            <p className="mt-3 mb-5 text-ink-soft">{state?.liveness ? t.livenessHint : t.faceHint}</p>
-            {state?.liveness ? (
-              <Liveness
-                t={t}
-                start={() => api!.livenessStart()}
-                submit={(id, frames) => api!.livenessSubmit(id, frames)}
-                onPassed={() => run(() => api!.submit(), () => setStep("processing"))}
-                onFinal={() => api!.state().then((s) => { setState(s); setStep(routeFrom(s)); }).catch(() => setStep("closed"))}
-                onError={(e) => {
-                  if (e instanceof ApiError && e.code.startsWith("session_")) setStep("closed");
-                  setError(errorText(t, e instanceof ApiError ? e.code : undefined));
-                }}
-              />
-            ) : (
-              <Camera mode="selfie" t={{ ...t, usePhoto: t.useFace }} busy={busy} onConfirm={submitFace} />
-            )}
-            <BackLink label={t.back} onClick={() => setStep(needsBack ? "back" : "front")} />
-          </>
-        )}
-
-        {step === "processing" && (
-          <>
-            <h1 ref={heading} tabIndex={-1} className={h1}>{t.processingTitle}</h1>
-            <p className="mt-3 text-ink-soft">{t.processingBody}</p>
-            <div className="mt-8 h-1 overflow-hidden rounded-full bg-rule" role="progressbar" aria-label={t.processingTitle}>
-              <div className="h-full w-1/3 animate-[scan_1.6s_ease-in-out_infinite] rounded-full bg-guilloche" />
-            </div>
-            <style>{`@keyframes scan{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}`}</style>
-          </>
-        )}
-
-        {step === "done" && (
-          <Result status={state?.status ?? "review"} company={company} redirect={redirect} t={t} headingRef={heading} />
-        )}
-
-        {step === "closed" && (
-          <>
-            <h1 ref={heading} tabIndex={-1} className={h1}>{t.closedTitle}</h1>
-            <p className="mt-3 text-ink-soft">{t.closedBody}</p>
-          </>
-        )}
-
-        {error && (
-          <p id="flow-error" role="alert" className="mt-5 rounded-lg border border-seal/30 bg-seal/5 px-4 py-3 text-[0.95rem] text-seal">
-            {error}
+        {state?.env === "test" && (
+          <p className="mt-4 flex items-center gap-2 rounded-lg border border-amber/50 bg-amber/12 px-3 py-2 text-sm font-medium text-amber-ink">
+            <span className="lamp-dot" data-state="busy" />
+            {t.sandbox}
           </p>
         )}
-      </section>
 
-      {mrzIndex !== undefined && <MrzStrip label={t.mrzStep[mrzIndex]} step={mrzIndex + 1} total={5} />}
-    </main>
+        <section className="mt-6 flex-1">
+          {step === "loading" && <p className="text-muted">…</p>}
+
+          {step === "intro" && (
+            <>
+              <h1 ref={heading} tabIndex={-1} className={h1}>{t.introTitle(company)}</h1>
+              <p className={lead}>{t.introBody}</p>
+              <ol className="mt-6 divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel">
+                {t.introList.map((item, i) => (
+                  <li key={item} className="flex items-center gap-3 px-4 py-3.5">
+                    <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-steel text-graphite">
+                      <Icon name={introIcons[i] ?? "check"} size={20} />
+                    </span>
+                    <span className="leading-snug">{item}</span>
+                  </li>
+                ))}
+              </ol>
+              <label className="mt-4 flex cursor-pointer gap-3 rounded-lg border border-line bg-panel p-4 text-[0.95rem] text-muted has-checked:border-signal">
+                <input
+                  type="checkbox"
+                  checked={consent}
+                  onChange={(e) => setConsent(e.target.checked)}
+                  className="mt-0.5 size-5 shrink-0"
+                />
+                <span>{t.consent}</span>
+              </label>
+              <button
+                type="button"
+                disabled={!consent}
+                onClick={() => setStep(state?.require_phone && !state.steps.phone ? "phone" : "doctype")}
+                className={`mt-6 ${primaryBtn}`}
+              >
+                {t.start}
+              </button>
+            </>
+          )}
+
+          {step === "phone" && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                run(() => api!.sendCode(phone), (r) => { setSandbox(r.sandbox); setCode(""); setStep("code"); });
+              }}
+            >
+              <h1 ref={heading} tabIndex={-1} className={h1}>{t.phoneTitle}</h1>
+              <p className={lead}>{t.phoneHint}</p>
+              <label htmlFor="phone" className="sr-only">{t.phoneTitle}</label>
+              <input
+                id="phone"
+                type="tel"
+                inputMode="tel"
+                autoComplete="tel"
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? "flow-error" : undefined}
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                className={field}
+              />
+              <button type="submit" disabled={busy} className={`mt-5 ${primaryBtn}`}>
+                {busy ? t.uploading : t.sendCode}
+              </button>
+            </form>
+          )}
+
+          {step === "code" && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                run(() => api!.verifyCode(code), () => setStep("doctype"));
+              }}
+            >
+              <h1 ref={heading} tabIndex={-1} className={h1}>{t.codeTitle}</h1>
+              <p className={lead}>{t.codeHint(phone)}</p>
+              {sandbox && <p className="mt-2 text-sm font-medium text-amber-ink">{t.sandboxHint}</p>}
+              <label htmlFor="otp" className="sr-only">{t.codeTitle}</label>
+              <input
+                id="otp"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                pattern="\d{6}"
+                maxLength={6}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? "flow-error" : undefined}
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+                className={`${field} h-16 text-center text-3xl font-semibold tracking-[0.45em]`}
+              />
+              <button type="submit" disabled={busy || code.length !== 6} className={`mt-5 ${primaryBtn}`}>
+                {busy ? t.uploading : t.confirm}
+              </button>
+              <div className="mt-2 flex justify-between">
+                <button type="button" className={btnLink} onClick={() => setStep("phone")}>{t.changeNumber}</button>
+                <button type="button" className={btnLink} onClick={() => run(() => api!.sendCode(phone), (r) => setSandbox(r.sandbox))}>
+                  {t.resend}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {step === "doctype" && (
+            <>
+              <h1 ref={heading} tabIndex={-1} className={h1}>{t.docTypeTitle}</h1>
+              <div className="mt-5 divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel">
+                {DOC_TYPES.map((type) => (
+                  <button
+                    key={type}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => chooseDocument(type)}
+                    className="flex w-full items-center gap-3 px-4 py-4 text-left transition-colors hover:bg-steel disabled:opacity-60"
+                  >
+                    <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-steel text-graphite">
+                      <Icon name="doc" size={22} />
+                    </span>
+                    <span className="flex-1">
+                      <span className="block text-[1.0625rem] font-semibold">{t.docTypes[type].title}</span>
+                      <span className="block text-[0.95rem] text-muted">{t.docTypes[type].hint}</span>
+                    </span>
+                    <Icon name="chevron" size={20} className="shrink-0 text-muted" />
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+
+          {(step === "front" || step === "back") && (
+            <>
+              <h1 ref={heading} tabIndex={-1} className={h1}>
+                {step === "front" ? t.frontTitle(docType) : t.backTitle(docType)}
+              </h1>
+              <p className={`${lead} mb-5`}>{t.docHint}</p>
+              <Camera
+                key={step}
+                mode="document"
+                t={t}
+                busy={busy}
+                onConfirm={(blob) =>
+                  run(() => api!.uploadDocument(step, blob), () => setStep(step === "front" && needsBack ? "back" : "face"))
+                }
+              />
+              <BackLink label={t.back} onClick={() => setStep(step === "back" ? "front" : "doctype")} />
+            </>
+          )}
+
+          {step === "face" && (
+            <>
+              <h1 ref={heading} tabIndex={-1} className={h1}>{state?.liveness ? t.livenessTitle : t.faceTitle}</h1>
+              <p className={`${lead} mb-4`}>{state?.liveness ? t.livenessHint : t.faceHint}</p>
+              {state?.liveness ? (
+                <Liveness
+                  t={t}
+                  start={() => api!.livenessStart()}
+                  submit={(id, frames) => api!.livenessSubmit(id, frames)}
+                  onPassed={() => run(() => api!.submit(), () => setStep("processing"))}
+                  onFinal={() => api!.state().then((s) => { setState(s); setStep(routeFrom(s)); }).catch(() => setStep("closed"))}
+                  onError={(e) => {
+                    if (e instanceof ApiError && e.code.startsWith("session_")) setStep("closed");
+                    setError(errorText(t, e instanceof ApiError ? e.code : undefined));
+                  }}
+                />
+              ) : (
+                <Camera mode="selfie" t={{ ...t, usePhoto: t.useFace }} busy={busy} onConfirm={submitFace} />
+              )}
+              <BackLink label={t.back} onClick={() => setStep(needsBack ? "back" : "front")} />
+            </>
+          )}
+
+          {step === "processing" && (
+            <>
+              <h1 ref={heading} tabIndex={-1} className={h1}>{t.processingTitle}</h1>
+              <p className={lead}>{t.processingBody}</p>
+              <div className="mt-8 h-1.5 overflow-hidden rounded-full bg-line" role="progressbar" aria-label={t.processingTitle}>
+                <div className="h-full w-1/3 animate-[scan_1.6s_ease-in-out_infinite] rounded-full bg-signal" />
+              </div>
+              <style>{`@keyframes scan{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}`}</style>
+            </>
+          )}
+
+          {step === "done" && (
+            <Result status={state?.status ?? "review"} company={company} redirect={redirect} t={t} headingRef={heading} />
+          )}
+
+          {step === "closed" && (
+            <>
+              <h1 ref={heading} tabIndex={-1} className={h1}>{t.closedTitle}</h1>
+              <p className={lead}>{t.closedBody}</p>
+            </>
+          )}
+
+          {error && (
+            <p id="flow-error" role="alert" className="mt-5 rounded-lg border border-alert/30 bg-alert/5 px-4 py-3 text-[0.95rem] text-alert">
+              {error}
+            </p>
+          )}
+        </section>
+      </main>
+    </div>
   );
 }
 
@@ -373,27 +381,24 @@ function Result({
 }) {
   const view =
     status === "approved"
-      ? { title: t.approvedTitle, body: t.approvedBody(company), tone: "text-guilloche", mark: "M5 12.5l4.5 4.5L19 7.5" }
+      ? { title: t.approvedTitle, body: t.approvedBody(company), tone: "bg-signal", icon: "check" as const }
       : status === "declined"
-        ? { title: t.declinedTitle, body: t.declinedBody(company), tone: "text-seal", mark: "M7 7l10 10M17 7L7 17" }
-        : { title: t.reviewTitle, body: t.reviewBody(company), tone: "text-amber", mark: "M12 7v6l3.5 2" };
+        ? { title: t.declinedTitle, body: t.declinedBody(company), tone: "bg-alert", icon: "cross" as const }
+        : { title: t.reviewTitle, body: t.reviewBody(company), tone: "bg-amber", icon: "clock" as const };
   return (
     <>
-      <svg aria-hidden width="56" height="56" viewBox="0 0 24 24" className={view.tone}>
-        <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
-        <path d={view.mark} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
+      <span className={`flex size-14 items-center justify-center rounded-lg text-white ${view.tone}`}>
+        <Icon name={view.icon} size={30} />
+      </span>
       <h1 ref={headingRef} tabIndex={-1} className={`mt-5 ${h1}`}>{view.title}</h1>
-      <p className="mt-3 text-ink-soft">{view.body}</p>
+      <p className={lead}>{view.body}</p>
       {redirect ? (
         <>
-          {status === "approved" && <p className="mt-6 text-sm text-ink-soft">{t.redirecting}</p>}
-          <a href={redirect} className="mt-4 flex h-14 items-center justify-center rounded-xl bg-guilloche text-lg font-medium text-white">
-            {t.backToApp}
-          </a>
+          {status === "approved" && <p className="mt-6 text-sm text-muted">{t.redirecting}</p>}
+          <a href={redirect} className={`mt-4 ${btnPrimary}`}>{t.backToApp}</a>
         </>
       ) : (
-        <p className="mt-6 text-ink-soft">{t.closeTab}</p>
+        <p className="mt-6 text-muted">{t.closeTab}</p>
       )}
     </>
   );
@@ -401,7 +406,8 @@ function Result({
 
 function BackLink({ label, onClick }: { label: string; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className="mt-3 min-h-11 text-[0.95rem] text-ink-soft underline-offset-4 hover:underline">
+    <button type="button" onClick={onClick} className="mt-3 inline-flex min-h-11 items-center gap-1.5 text-[0.95rem] text-muted underline-offset-4 hover:underline">
+      <Icon name="arrow-left" size={16} />
       {label}
     </button>
   );
