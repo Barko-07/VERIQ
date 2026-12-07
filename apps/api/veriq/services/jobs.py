@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 
 from sqlalchemy import case, select, update
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Job, utcnow
 
+log = logging.getLogger("veriq.jobs")
 LEASE = timedelta(minutes=10)
 MAX_ATTEMPTS = {"process_session": 3, "deliver_webhook": 8}
 
@@ -44,6 +46,8 @@ async def finish(db: AsyncSession, job: Job, error: str | None = None) -> None:
         job.status, job.last_error = "done", None
     elif job.attempts >= MAX_ATTEMPTS.get(job.kind, 3):
         job.status, job.last_error = "failed", error[:2000]
+        # No more automatic attempts (audit V20): make it loud for the operator's log alerts.
+        log.error("job %s (%s) failed permanently after %s attempts: %s", job.id, job.kind, job.attempts, error[:200])
     else:
         backoff = timedelta(seconds=min(30 * 2 ** (job.attempts - 1), 6 * 3600))
         job.status, job.last_error, job.run_after = "queued", error[:2000], utcnow() + backoff

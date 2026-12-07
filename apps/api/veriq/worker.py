@@ -40,15 +40,18 @@ async def process_one() -> bool:
         job = await jobs.claim(session)
         if job is None:
             return False
+        # Plain copies: the rollback below expires `job`, and touching an expired attribute
+        # in async code raises MissingGreenlet, which used to escape and kill the job's retry.
+        job_id, kind, payload = job.id, job.kind, dict(job.payload)
         try:
             await run_job(session, job)
             await jobs.finish(session, job)
         except Exception as e:  # noqa: BLE001
-            log.exception("job %s (%s) failed", job.id, job.kind)
+            log.exception("job %s (%s) failed", job_id, kind)
             await session.rollback()
-            job = await session.merge(job)
-            if job.kind == "process_session" and job.attempts >= jobs.MAX_ATTEMPTS["process_session"]:
-                s = await session.get(VerificationSession, uuid.UUID(job.payload["session_id"]))
+            job = await session.get(Job, job_id)
+            if kind == "process_session" and job.attempts >= jobs.MAX_ATTEMPTS["process_session"]:
+                s = await session.get(VerificationSession, uuid.UUID(payload["session_id"]))
                 if s and s.status == "processing" and await lifecycle.move(
                         session, s, "review", decision="review", reasons=["processing_error"]):
                     await events.emit(session, s, "verification.review_required")

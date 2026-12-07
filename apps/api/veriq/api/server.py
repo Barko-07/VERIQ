@@ -6,13 +6,13 @@ import hashlib
 import json
 import uuid
 from datetime import timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
-from ..models import VerificationSession, WebhookEndpoint, utcnow
+from ..models import Job, VerificationSession, WebhookEndpoint, utcnow
 from ..security import keys, netcheck, tokens
 from ..services import audit, events, lifecycle, vault
 from ..services.erasure import erase_session
@@ -213,3 +213,68 @@ async def delete_webhook(endpoint_id: uuid.UUID, ctx: ApiCtx, db: DB) -> None:
     await db.delete(ep)
     await audit.record(db, actor=ctx.actor, action="webhook.deleted", tenant_id=ctx.tenant.id, target=str(endpoint_id))
     await db.commit()
+
+
+# --- Webhook deliveries (audit V20): see what failed, replay it --------------------------
+
+DELIVERY_SCAN = 1000  # most recent delivery jobs looked at per request
+
+
+async def _endpoint_ids(db, ctx) -> set[str]:  # noqa: ANN001
+    rows = await db.execute(select(WebhookEndpoint.id).where(
+        WebhookEndpoint.tenant_id == ctx.tenant.id, WebhookEndpoint.env == ctx.env))
+    return {str(i) for i in rows.scalars()}
+
+
+def _delivery_out(j: Job) -> dict:
+    event = j.payload.get("event", {})
+    return {
+        "id": j.id,
+        "status": j.status,  # queued | running | done | failed
+        "attempts": j.attempts,
+        "endpoint_id": j.payload.get("endpoint_id"),
+        "event_id": event.get("id"),
+        "event_type": event.get("type"),
+        "session_id": (event.get("data") or {}).get("session_id"),
+        "last_error": j.last_error,
+        "created_at": j.created_at,
+        "next_attempt_at": j.run_after if j.status == "queued" else None,
+    }
+
+
+@router.get("/webhook-deliveries")
+async def list_webhook_deliveries(
+    ctx: ApiCtx, db: DB, status: Literal["queued", "running", "done", "failed"] | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> list[dict]:
+    """Recent webhook deliveries of this key's mode. A delivery fails for good after 8 attempts
+    (about 2 hours of backoff); replay it with POST /v1/webhook-deliveries/{id}/retry."""
+    mine = await _endpoint_ids(db, ctx)
+    if not mine:
+        return []
+    q = select(Job).where(Job.kind == "deliver_webhook").order_by(Job.id.desc()).limit(DELIVERY_SCAN)
+    if status:
+        q = q.where(Job.status == status)
+    out = [_delivery_out(j) for j in (await db.execute(q)).scalars() if j.payload.get("endpoint_id") in mine]
+    return out[:limit]
+
+
+@router.post("/webhook-deliveries/{delivery_id}/retry", status_code=202)
+async def retry_webhook_delivery(delivery_id: int, ctx: ApiCtx, db: DB) -> dict:
+    """Send a failed delivery again, with the same event id (receivers drop duplicates by it)."""
+    j = await db.get(Job, delivery_id)
+    if j is None or j.kind != "deliver_webhook" or j.payload.get("endpoint_id") not in await _endpoint_ids(db, ctx):
+        raise HTTPException(404, "delivery_not_found")
+    current = j.status  # read before a rollback expires the object
+    res = await db.execute(
+        update(Job).where(Job.id == j.id, Job.status == "failed")
+        .values(status="queued", attempts=0, run_after=utcnow(), last_error=None)
+        .execution_options(synchronize_session=False)
+    )
+    if res.rowcount != 1:
+        await db.rollback()
+        raise HTTPException(409, f"delivery_{current}")
+    await audit.record(db, actor=ctx.actor, action="webhook.delivery_retried", tenant_id=ctx.tenant.id,
+                       target=str(delivery_id))
+    await db.commit()
+    return {"id": delivery_id, "status": "queued"}
