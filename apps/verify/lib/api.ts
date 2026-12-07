@@ -23,11 +23,17 @@ export type LivenessOutcome = { status: "passed" | "failed" | "inconclusive"; re
 
 export function clientApi(token: string) {
   async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const res = await fetch(`/api/client${path}`, {
-      ...init,
-      headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
-      cache: "no-store",
-    });
+    let res: Response;
+    try {
+      res = await fetch(`/api/client${path}`, {
+        ...init,
+        headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
+        cache: "no-store",
+      });
+    } catch {
+      // Offline, or the connection dropped (common inside a mobile app's WebView).
+      throw new ApiError(0, "network");
+    }
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
       const d = body?.detail;

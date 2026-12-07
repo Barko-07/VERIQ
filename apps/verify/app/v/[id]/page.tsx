@@ -8,6 +8,8 @@ import { ApiError, clientApi, safeRedirect, type SessionState } from "@/lib/api"
 import { dictionaries, errorText, type DocType, type Lang } from "@/lib/i18n";
 
 // Order agreed with Anjir Pay: phone first, then document, then face, then an immediate check.
+const NETWORK_RETRY_MS = 3000;
+
 type Step = "loading" | "intro" | "phone" | "code" | "doctype" | "front" | "back" | "face" | "processing" | "done" | "closed";
 
 const STEP_INDEX: Partial<Record<Step, number>> = {
@@ -83,7 +85,20 @@ export default function VerifyPage({ params }: { params: Promise<{ id: string }>
   useEffect(() => {
     if (!id) return;
     if (!api) { setStep("closed"); return; }
-    api.state().then((s) => { setState(s); setStep(routeFrom(s)); }).catch(() => setStep("closed"));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = () =>
+      api.state().then((s) => { setError(null); setState(s); setStep(routeFrom(s)); }).catch((e) => {
+        // No connection is not a dead link: say so and try again by itself.
+        if (e instanceof ApiError && e.code === "network") {
+          setError(errorText(t, "network"));
+          timer = setTimeout(load, NETWORK_RETRY_MS);
+        } else {
+          setStep("closed");
+        }
+      });
+    void load();
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- t only changes the message text
   }, [id, api, routeFrom]);
 
   // Move focus to the new heading on each step, for keyboard and screen-reader users.
@@ -118,7 +133,7 @@ export default function VerifyPage({ params }: { params: Promise<{ id: string }>
     try {
       then(await fn());
     } catch (e) {
-      if (e instanceof ApiError && e.code.startsWith("session_")) setStep("closed");
+      if (e instanceof ApiError && (e.status === 401 || e.code.startsWith("session_"))) setStep("closed");
       setError(errorText(t, e instanceof ApiError ? e.code : undefined));
     } finally {
       setBusy(false);
@@ -176,7 +191,7 @@ export default function VerifyPage({ params }: { params: Promise<{ id: string }>
         )}
 
         <section className="mt-6 flex-1">
-          {step === "loading" && <p className="text-muted">…</p>}
+          {step === "loading" && (error ? <p role="alert" className="text-amber-ink">{error}</p> : <p className="text-muted">…</p>)}
 
           {step === "intro" && (
             <>
@@ -331,7 +346,7 @@ export default function VerifyPage({ params }: { params: Promise<{ id: string }>
                   onPassed={() => run(() => api!.submit(), () => setStep("processing"))}
                   onFinal={() => api!.state().then((s) => { setState(s); setStep(routeFrom(s)); }).catch(() => setStep("closed"))}
                   onError={(e) => {
-                    if (e instanceof ApiError && e.code.startsWith("session_")) setStep("closed");
+                    if (e instanceof ApiError && (e.status === 401 || e.code.startsWith("session_"))) setStep("closed");
                     setError(errorText(t, e instanceof ApiError ? e.code : undefined));
                   }}
                 />
