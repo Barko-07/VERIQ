@@ -88,6 +88,9 @@ class VerificationSession(Base):
     external_ref: Mapped[str | None] = mapped_column(String(200))
     redirect_url: Mapped[str | None] = mapped_column(String(2000))
     idempotency_key: Mapped[str | None] = mapped_column(String(200))
+    # sha256 of the create request, so a key reused for a different request is refused (audit V17).
+    idempotency_hash: Mapped[str | None] = mapped_column(String(64))
+    language: Mapped[str | None] = mapped_column(String(8))  # uz | ru | en, page default
     require_phone: Mapped[bool] = mapped_column(Boolean, default=True)
     document_type: Mapped[str | None] = mapped_column(String(32))  # passport | id_card | driving_licence | residence_permit
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

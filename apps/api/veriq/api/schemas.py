@@ -14,6 +14,7 @@ class SessionCreate(BaseModel):
     external_ref: str | None = Field(None, max_length=200, description="Your user id")
     redirect_url: HttpUrl | None = None
     require_phone: bool = True
+    language: Literal["uz", "ru", "en"] | None = Field(None, description="Page language; the user can still switch")
 
 
 class SessionCreated(BaseModel):
@@ -23,6 +24,7 @@ class SessionCreated(BaseModel):
     client_token: str
     verification_url: str
     expires_at: datetime
+    language: str | None = None
 
 
 class SessionOut(BaseModel):

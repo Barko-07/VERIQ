@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Header, HTTPException, Query
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from ..models import VerificationSession, WebhookEndpoint, utcnow
 from ..security import keys, netcheck, tokens
@@ -49,11 +52,32 @@ def _verify_base(settings) -> str:  # noqa: ANN001
 
 def _created(settings, s: VerificationSession) -> SessionCreated:  # noqa: ANN001
     token = _client_token(settings, s)
+    query = f"?lang={s.language}" if s.language else ""
     return SessionCreated(
-        id=s.id, status=s.status, env=s.env, client_token=token,
-        verification_url=f"{_verify_base(settings)}/v/{s.id}#t={token}",
+        id=s.id, status=s.status, env=s.env, client_token=token, language=s.language,
+        # The token stays in the fragment: browsers never send it to a server or a log.
+        verification_url=f"{_verify_base(settings)}/v/{s.id}{query}#t={token}",
         expires_at=s.expires_at,
     )
+
+
+async def _by_idempotency_key(db, tenant_id: uuid.UUID, env: str, key: str) -> VerificationSession | None:  # noqa: ANN001
+    return (
+        await db.execute(
+            select(VerificationSession).where(
+                VerificationSession.tenant_id == tenant_id,
+                VerificationSession.env == env,  # never hand a live session to a test key
+                VerificationSession.idempotency_key == key,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+def _replay(settings, existing: VerificationSession, request_hash: str) -> SessionCreated:  # noqa: ANN001
+    # Sessions made before the hash existed have none; they replay as before.
+    if existing.idempotency_hash and existing.idempotency_hash != request_hash:
+        raise HTTPException(409, "idempotency_key_reused")
+    return _created(settings, existing)
 
 
 @router.post("/verification-sessions", response_model=SessionCreated, status_code=201)
@@ -61,18 +85,13 @@ async def create_session(
     body: SessionCreate, ctx: ApiCtx, db: DB, settings: SettingsDep,
     idempotency_key: Annotated[str | None, Header(max_length=200)] = None,
 ) -> SessionCreated:
-    if idempotency_key:
-        existing = (
-            await db.execute(
-                select(VerificationSession).where(
-                    VerificationSession.tenant_id == ctx.tenant.id,
-                    VerificationSession.env == ctx.env,  # never hand a live session to a test key
-                    VerificationSession.idempotency_key == idempotency_key,
-                )
-            )
-        ).scalar_one_or_none()
-        if existing:
-            return _created(settings, existing)
+    request_hash = hashlib.sha256(
+        json.dumps(body.model_dump(mode="json"), sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    # Plain values: a rollback below expires the loaded tenant object.
+    tenant_id, env = ctx.tenant.id, ctx.env
+    if idempotency_key and (existing := await _by_idempotency_key(db, tenant_id, env, idempotency_key)):
+        return _replay(settings, existing, request_hash)
     s = VerificationSession(
         id=uuid.uuid4(),
         tenant_id=ctx.tenant.id,
@@ -80,6 +99,8 @@ async def create_session(
         external_ref=body.external_ref,
         redirect_url=str(body.redirect_url) if body.redirect_url else None,
         idempotency_key=idempotency_key,
+        idempotency_hash=request_hash if idempotency_key else None,
+        language=body.language,
         require_phone=body.require_phone,
         expires_at=utcnow() + timedelta(minutes=settings.session_ttl_minutes),
         status="created",
@@ -87,6 +108,16 @@ async def create_session(
         scores={},
     )
     db.add(s)
+    try:
+        await db.flush()
+    except IntegrityError:
+        # A parallel retry with the same key won the unique constraint (audit V17): answer
+        # with its session instead of a 500.
+        await db.rollback()
+        existing = await _by_idempotency_key(db, tenant_id, env, idempotency_key) if idempotency_key else None
+        if existing is None:
+            raise
+        return _replay(settings, existing, request_hash)
     await audit.record(db, actor=ctx.actor, action="session.created", tenant_id=ctx.tenant.id, target=str(s.id))
     await db.commit()
     return _created(settings, s)
