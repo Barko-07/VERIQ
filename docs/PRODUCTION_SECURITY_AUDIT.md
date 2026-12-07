@@ -4,7 +4,7 @@
 > Audience: the Anjir Pay backend team, compliance, and whoever signs off on a live launch.
 > Type: audit only. No code was changed.
 
-## 0. Fix status (updated 2026-12-04)
+## 0. Fix status (updated 2026-12-07)
 
 | ID | Status | Commit | Proof (test seen failing first) |
 |---|---|---|---|
@@ -21,7 +21,10 @@
 | V18, V13 | Fixed | `539d457` | Checked on a throwaway Postgres: the app role can't change audit rows, create tables or touch `alembic_version`. Compose: only `migrate` gets the superuser password; Caddy gets only the three domains. |
 | V14 | Fixed | `ed1bfbd` | `test_openapi_hidden_in_production` |
 | T5 | **Scripts written; full cycle untested** | `909889b` | Encryption, checksum and wrong-key steps tested locally. See `docs/BACKUP_AND_RECOVERY.md`. |
-| V2, V12, V15–V17, V19–V22, T2 | Open | | |
+| V16 | Fixed | `4563333` | `test_double_submit_enqueues_one_job` (before: both submits got 200), `test_duplicate_processing_job_decides_once`; all status changes go through `services/lifecycle.py` (compare-and-set) |
+| V17 | Fixed | `35639ae` | `test_idempotency_key_reused_with_another_body_is_rejected`, `test_lost_idempotency_race_returns_the_winner` (before: 500) |
+| V20 | Fixed | `b416e5e` | `test_failed_delivery_is_listed_and_can_be_replayed`, `test_deliveries_are_tenant_and_mode_scoped`. Also fixed: the worker's failure path raised `MissingGreenlet`, so failed jobs were never re-queued or marked failed. |
+| V2, V12, V15, V19, V21, V22, T2 | Open | | |
 
 **V8 note.** The per-IP limit only sees real client addresses if the verify and console Next.js proxies pass `X-Forwarded-For` on to the API. Check this on the deployed stack: log in with a wrong password from two different networks and confirm that the API logs two different addresses.
 
