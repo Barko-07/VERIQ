@@ -30,6 +30,11 @@ function readToken(id: string): string | null {
 }
 
 function storedLang(): Lang {
+  // The integrator's choice (?lang= in the link, from the app's own language setting) comes first.
+  try {
+    const q = new URLSearchParams(window.location.search).get("lang");
+    if (q === "uz" || q === "ru" || q === "en") return q;
+  } catch { /* ignore */ }
   try {
     const v = localStorage.getItem("veriq:lang");
     if (v === "uz" || v === "ru" || v === "en") return v;
