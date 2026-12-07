@@ -3,6 +3,7 @@ const STYLES: Record<string, string> = {
   declined: "text-seal bg-seal/10",
   review: "text-amber bg-amber/12",
   processing: "text-ink bg-ink/8",
+  resubmission_required: "text-amber bg-amber/12",
 };
 
 const LABELS: Record<string, string> = {
@@ -14,6 +15,7 @@ const LABELS: Record<string, string> = {
   in_progress: "In progress",
   canceled: "Canceled",
   expired: "Expired",
+  resubmission_required: "Redo requested",
 };
 
 export function StatusBadge({ status }: { status: string }) {

@@ -16,7 +16,7 @@ from sqlalchemy import delete, func, or_, select, update
 from . import db
 from .config import get_settings
 from .models import Artifact, Job, VerificationSession, utcnow
-from .services import events, jobs, pipeline
+from .services import events, jobs, lifecycle, pipeline
 from .services.erasure import FINISHED, PII_FIELDS
 from .services.storage import LocalStorage
 
@@ -49,8 +49,8 @@ async def process_one() -> bool:
             job = await session.merge(job)
             if job.kind == "process_session" and job.attempts >= jobs.MAX_ATTEMPTS["process_session"]:
                 s = await session.get(VerificationSession, uuid.UUID(job.payload["session_id"]))
-                if s and s.status == "processing":
-                    s.status, s.decision, s.reasons = "review", "review", ["processing_error"]
+                if s and s.status == "processing" and await lifecycle.move(
+                        session, s, "review", decision="review", reasons=["processing_error"]):
                     await events.emit(session, s, "verification.review_required")
             await jobs.finish(session, job, error=f"{type(e).__name__}: {e}")
     return True

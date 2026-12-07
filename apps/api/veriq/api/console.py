@@ -7,13 +7,13 @@ from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
 from ..models import ApiKey, Artifact, StaffUser, VerificationSession, WebhookEndpoint, utcnow
 from ..security import keys, netcheck, tokens
 from ..security.passwords import verify_password
 from ..security.ratelimit import RateLimiter
-from ..services import audit, events, vault
+from ..services import audit, events, lifecycle, vault
 from ..services.storage import LocalStorage
 from .common import session_detail, session_out
 from .deps import CONSOLE_COOKIE, DB, OwnerCtx, SettingsDep, StaffCtx
@@ -130,17 +130,11 @@ async def review(session_id: uuid.UUID, body: ReviewIn, ctx: StaffCtx, db: DB) -
         raise HTTPException(409, f"session_{s.status}")
     now = utcnow()
     # Compare-and-set (audit V4): only one reviewer can move the session out of "review".
-    res = await db.execute(
-        update(VerificationSession)
-        .where(VerificationSession.id == s.id, VerificationSession.status == "review")
-        .values(status=body.decision, decision=body.decision, review_note=body.note or None,
-                reviewed_by=ctx.user.id, reviewed_at=now, completed_at=now)
-        .execution_options(synchronize_session=False)
-    )
-    if res.rowcount != 1:
+    moved = await lifecycle.move(db, s, body.decision, decision=body.decision, review_note=body.note or None,
+                                 reviewed_by=ctx.user.id, reviewed_at=now, completed_at=now)
+    if not moved:
         await db.rollback()
         raise HTTPException(409, "session_already_decided")
-    await db.refresh(s)
     await audit.record(db, actor=ctx.actor, action="console.session_reviewed", tenant_id=ctx.tenant.id,
                        target=str(s.id), data={"decision": body.decision})
     await events.emit(db, s, "verification.completed")

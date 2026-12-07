@@ -83,8 +83,8 @@ class VerificationSession(Base):
     id: Mapped[uuid.UUID] = _id()
     tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
     env: Mapped[str] = mapped_column(String(8))
-    status: Mapped[str] = mapped_column(String(16), default="created", index=True)
-    # created -> in_progress -> processing -> approved | declined | review ; canceled | expired
+    status: Mapped[str] = mapped_column(String(32), default="created", index=True)
+    # See services/lifecycle.py for the allowed changes.
     external_ref: Mapped[str | None] = mapped_column(String(200))
     redirect_url: Mapped[str | None] = mapped_column(String(2000))
     idempotency_key: Mapped[str | None] = mapped_column(String(200))
@@ -109,7 +109,7 @@ class VerificationSession(Base):
     # Keyed HMAC of issuing country + document number, to spot one document used by many users.
     doc_fingerprint: Mapped[str | None] = mapped_column(String(64), index=True)
 
-    decision: Mapped[str | None] = mapped_column(String(16))
+    decision: Mapped[str | None] = mapped_column(String(32))
     reasons: Mapped[list] = mapped_column(JSON, default=list)
     scores: Mapped[dict] = mapped_column(JSON, default=dict)
     result_enc: Mapped[bytes | None] = mapped_column(LargeBinary)

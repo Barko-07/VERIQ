@@ -70,7 +70,9 @@ class WebhookCreate(BaseModel):
 
 
 class ReviewIn(BaseModel):
-    decision: Literal["approved", "declined"]
+    # resubmission_required: the evidence is unusable (blur, glare, wrong document); the
+    # integrator starts a new session for the same user.
+    decision: Literal["approved", "declined", "resubmission_required"]
     note: str = Field("", max_length=2000)
 
 

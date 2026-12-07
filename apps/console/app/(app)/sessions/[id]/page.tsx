@@ -30,7 +30,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
     api<SessionDetail>(`/sessions/${id}`).then(setS).catch(() => setError("This verification doesn't exist or you can't see it."));
   }, [id]);
 
-  async function decide(decision: "approved" | "declined") {
+  async function decide(decision: "approved" | "declined" | "resubmission_required") {
     setBusy(true);
     setError(null);
     try {
@@ -165,6 +165,14 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
               className="h-11 flex-1 rounded-lg border border-rule bg-paper px-3"
             />
             <div className="flex gap-2">
+              <button
+                disabled={busy}
+                onClick={() => decide("resubmission_required")}
+                title="The photos are unusable (blur, glare, wrong document). The company starts a new verification."
+                className="h-11 flex-1 rounded-lg border border-rule px-5 font-medium text-ink hover:bg-ink/5 disabled:opacity-60 md:flex-none"
+              >
+                Ask to redo
+              </button>
               <button
                 disabled={busy}
                 onClick={() => decide("declined")}

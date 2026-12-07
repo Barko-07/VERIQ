@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from ..models import VerificationSession, WebhookEndpoint, utcnow
 from ..security import keys, netcheck, tokens
-from ..services import audit, events, vault
+from ..services import audit, events, lifecycle, vault
 from ..services.erasure import erase_session
 from ..services.storage import LocalStorage
 from .common import session_detail, session_out
@@ -128,9 +128,9 @@ async def list_sessions(
 @router.post("/verification-sessions/{session_id}/cancel", response_model=SessionOut)
 async def cancel_session(session_id: uuid.UUID, ctx: ApiCtx, db: DB) -> SessionOut:
     s = await _get_owned(db, ctx, session_id)
-    if s.status not in ("created", "in_progress"):
+    if s.status not in lifecycle.EDITABLE or not await lifecycle.move(db, s, "canceled"):
+        await db.rollback()
         raise HTTPException(409, f"session_{s.status}")
-    s.status = "canceled"
     await audit.record(db, actor=ctx.actor, action="session.canceled", tenant_id=ctx.tenant.id, target=str(s.id))
     await events.emit(db, s, "verification.canceled")
     await db.commit()

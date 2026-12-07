@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import get_settings
 from ..models import Artifact, Tenant, VerificationSession, utcnow
 from ..mrz import MRZResult
-from . import audit, events, vault
+from . import audit, events, lifecycle, vault
 from .autoapprove import auto_approve_enabled
 from .decision import Decision, DecisionInput, decide
 from .doc_checks import country_checks, document_fingerprint, mrz_logic_checks, pinfl_checks
@@ -132,8 +132,11 @@ async def process_session(db: AsyncSession, session_id: uuid.UUID) -> None:
     if d.decision == "approved" and not auto_approve_enabled(tenant_settings, s.env):
         d = Decision("review", ["auto_approve_disabled"])
 
-    s.status = d.decision
-    s.decision, s.reasons = d.decision, d.reasons
+    # Compare-and-set: a duplicate job for the same session records nothing.
+    if not await lifecycle.move(db, s, d.decision, decision=d.decision, reasons=d.reasons,
+                                completed_at=utcnow() if d.decision != "review" else None):
+        await db.rollback()
+        return
     s.scores = {
         "face_match": round(face.score, 4) if face.score is not None else None,
         "selfie_faces": face.selfie_face_count,
@@ -144,7 +147,6 @@ async def process_session(db: AsyncSession, session_id: uuid.UUID) -> None:
         "fraud_reasons": fraud,
     }
     s.result_enc = vault.seal_json(tenant, {"document": m.to_dict() if m else None}, f"result:{s.id}")
-    s.completed_at = utcnow() if d.decision != "review" else None
     await audit.record(
         db, actor="system", action="session.decided", tenant_id=s.tenant_id, target=str(s.id),
         data={"decision": d.decision, "reasons": d.reasons},

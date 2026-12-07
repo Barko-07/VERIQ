@@ -70,7 +70,7 @@ export default function VerifyPage({ params }: { params: Promise<{ id: string }>
 
   const routeFrom = useCallback((s: SessionState): Step => {
     if (s.status === "processing") return "processing";
-    if (["approved", "declined", "review"].includes(s.status)) return "done";
+    if (["approved", "declined", "review", "resubmission_required"].includes(s.status)) return "done";
     if (!["created", "in_progress"].includes(s.status)) return "closed";
     return "intro";
   }, []);
@@ -384,7 +384,9 @@ function Result({
       ? { title: t.approvedTitle, body: t.approvedBody(company), tone: "bg-signal", icon: "check" as const }
       : status === "declined"
         ? { title: t.declinedTitle, body: t.declinedBody(company), tone: "bg-alert", icon: "cross" as const }
-        : { title: t.reviewTitle, body: t.reviewBody(company), tone: "bg-amber", icon: "clock" as const };
+        : status === "resubmission_required"
+          ? { title: t.redoTitle, body: t.redoBody(company), tone: "bg-amber", icon: "camera" as const }
+          : { title: t.reviewTitle, body: t.reviewBody(company), tone: "bg-amber", icon: "clock" as const };
   return (
     <>
       <span className={`flex size-14 items-center justify-center rounded-lg text-white ${view.tone}`}>

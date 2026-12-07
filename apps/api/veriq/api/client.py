@@ -17,7 +17,7 @@ from sqlalchemy import or_, select, update
 from ..models import Artifact, VerificationSession, as_utc, utcnow
 from ..security import otp
 from ..security.ratelimit import RateLimiter
-from ..services import audit, events, jobs, vault
+from ..services import audit, events, jobs, lifecycle, vault
 from ..services.images import ImageRejected, sanitize_image, to_bgr
 from ..services.liveness import MAX_FRAMES, bound_status, get_liveness_provider
 from ..services.sms import SmsError, get_sms_provider
@@ -46,6 +46,13 @@ async def _artifacts(db, s: VerificationSession) -> dict[str, Artifact]:  # noqa
         await db.execute(select(Artifact).where(Artifact.session_id == s.id, Artifact.deleted_at.is_(None)))
     ).scalars()
     return {a.kind: a for a in rows}
+
+
+async def _started(db, s: VerificationSession) -> None:  # noqa: ANN001
+    """created -> in_progress on the first step. Never an unconditional write: a request that
+    checked "editable" a moment ago must not reopen a session that was submitted meanwhile."""
+    if s.status == "created":
+        await lifecycle.move(db, s, "in_progress")
 
 
 @router.get("/session")
@@ -100,7 +107,7 @@ async def _store_bytes(ctx, db, settings, kind: str, clean: bytes) -> dict:  # n
                    sha256=hashlib.sha256(clean).hexdigest(), size=len(clean), storage_key="")
     art.storage_key = storage.put(vault.seal(ctx.tenant, clean, f"artifact:{art.id}"))
     db.add(art)
-    s.status = "in_progress"
+    await _started(db, s)
     await db.commit()
     return {"id": str(art.id), "kind": kind, "sha256": art.sha256}
 
@@ -109,7 +116,7 @@ async def _store_bytes(ctx, db, settings, kind: str, clean: bytes) -> dict:  # n
 async def set_document_type(body: DocumentTypeIn, ctx: ClientCtx, db: DB, settings: SettingsDep) -> dict:
     s = require_editable(ctx)
     s.document_type = body.type
-    s.status = "in_progress"
+    await _started(db, s)
     if body.type not in BACK_REQUIRED:
         # A back stored for an earlier choice must not supply the MRZ now (audit V1).
         back = (await _artifacts(db, s)).get("document_back")
@@ -183,18 +190,21 @@ async def liveness_start(ctx: ClientCtx, db: DB, settings: SettingsDep) -> dict:
 
     state = await _update_liveness(db, s, new_challenge)
     if s.status == "created":
-        s.status = "in_progress"
+        await _started(db, s)
         await db.commit()
     return {"challenge_id": state["challenge_id"], "steps": steps, "expires_in": int(LIVENESS_TTL.total_seconds())}
 
 
 async def _decline_for_liveness(db, s: VerificationSession, result: dict) -> None:  # noqa: ANN001
     """Last attempt failed: finish the session now, so the integrator gets a decision."""
-    s.status = s.decision = "declined"
-    s.reasons = ["liveness_failed"]
-    s.scores = {"liveness": "failed", "liveness_provider": result.get("provider"),
-                "liveness_reasons": result.get("reasons", [])}
-    s.completed_at = utcnow()
+    moved = await lifecycle.move(
+        db, s, "declined", decision="declined", reasons=["liveness_failed"], completed_at=utcnow(),
+        scores={"liveness": "failed", "liveness_provider": result.get("provider"),
+                "liveness_reasons": result.get("reasons", [])},
+    )
+    if not moved:  # canceled or expired meanwhile: no second outcome
+        await db.commit()
+        return
     await audit.record(db, actor="system", action="session.decided", tenant_id=s.tenant_id, target=str(s.id),
                        data={"decision": "declined", "reasons": s.reasons})
     await events.emit(db, s, "verification.completed")
@@ -308,7 +318,7 @@ async def send_otp(body: PhoneSend, ctx: ClientCtx, db: DB, settings: SettingsDe
     s.otp_hash = otp.hash_code(code, key=settings.otp_key_bytes, context=str(s.id))
     s.otp_expires_at = now + OTP_TTL
     s.otp_attempts = 0
-    s.status = "in_progress"
+    await _started(db, s)
     await db.commit()
     return {"sent": True, "expires_in": int(OTP_TTL.total_seconds()), "sandbox": sandbox}
 
@@ -356,7 +366,10 @@ async def submit(ctx: ClientCtx, db: DB) -> dict:
         missing.append("phone")
     if missing:
         raise HTTPException(422, {"error": "incomplete", "missing": missing})
-    s.status = "processing"
+    # Compare-and-set (audit V16): of two submits at once, only one gets past this line.
+    if not await lifecycle.move(db, s, "processing"):
+        await db.rollback()
+        raise HTTPException(409, "session_already_submitted")
     jobs.enqueue(db, "process_session", {"session_id": str(s.id)})
     await audit.record(db, actor=f"client:{s.id}", action="session.submitted", tenant_id=s.tenant_id, target=str(s.id))
     await db.commit()
