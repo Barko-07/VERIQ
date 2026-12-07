@@ -87,3 +87,26 @@ async def test_deliveries_are_tenant_and_mode_scoped(app_client, tenant, monkeyp
     # the same tenant's live key doesn't see test-mode deliveries either
     assert (await c.get("/v1/webhook-deliveries", headers=auth(tenant["live"]))).json() == []
     assert (await c.post(f"/v1/webhook-deliveries/{d['id']}/retry", headers=auth(tenant["live"]))).status_code == 404
+
+
+async def test_busy_tenant_does_not_hide_another_tenants_failures(app_client, tenant, monkeypatch):
+    """Deliveries are filtered in SQL, not in a window of the latest jobs of all tenants."""
+    from veriq.api import server
+    from veriq.services import jobs as jobq
+
+    monkeypatch.setattr(server, "DELIVERY_SCAN", 5, raising=False)
+    c = app_client
+    await _fail_permanently(c, tenant["test"], monkeypatch)
+    other = await make_tenant("Busy Co")
+    ep = (await c.post("/v1/webhook-endpoints", json={"url": "http://hooks.example.com/b"},
+                       headers=auth(other["test"]))).json()
+    async with db.sessionmaker()() as dbs:
+        for i in range(10):
+            jobq.enqueue(dbs, "deliver_webhook", {"endpoint_id": ep["id"], "event": {"id": f"evt_{i}"}},
+                         ref=ep["id"])
+        await dbs.flush()
+        from sqlalchemy import update
+        await dbs.execute(update(Job).where(Job.ref == ep["id"]).values(status="failed"))
+        await dbs.commit()
+    r = await c.get("/v1/webhook-deliveries?status=failed", headers=auth(tenant["test"]))
+    assert len(r.json()) == 1

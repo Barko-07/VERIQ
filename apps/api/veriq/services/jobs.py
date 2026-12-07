@@ -15,8 +15,10 @@ LEASE = timedelta(minutes=10)
 MAX_ATTEMPTS = {"process_session": 3, "deliver_webhook": 8}
 
 
-def enqueue(db: AsyncSession, kind: str, payload: dict, delay: timedelta | None = None) -> None:
-    db.add(Job(kind=kind, payload=payload, run_after=utcnow() + (delay or timedelta())))
+def enqueue(db: AsyncSession, kind: str, payload: dict, delay: timedelta | None = None,
+            ref: str | None = None) -> None:
+    """`ref`: an indexed id to find the job by (the endpoint id for webhook deliveries)."""
+    db.add(Job(kind=kind, payload=payload, ref=ref, run_after=utcnow() + (delay or timedelta())))
 
 
 async def claim(db: AsyncSession) -> Job | None:

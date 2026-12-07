@@ -217,9 +217,6 @@ async def delete_webhook(endpoint_id: uuid.UUID, ctx: ApiCtx, db: DB) -> None:
 
 # --- Webhook deliveries (audit V20): see what failed, replay it --------------------------
 
-DELIVERY_SCAN = 1000  # most recent delivery jobs looked at per request
-
-
 async def _endpoint_ids(db, ctx) -> set[str]:  # noqa: ANN001
     rows = await db.execute(select(WebhookEndpoint.id).where(
         WebhookEndpoint.tenant_id == ctx.tenant.id, WebhookEndpoint.env == ctx.env))
@@ -248,15 +245,16 @@ async def list_webhook_deliveries(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> list[dict]:
     """Recent webhook deliveries of this key's mode. A delivery fails for good after 8 attempts
-    (about 2 hours of backoff); replay it with POST /v1/webhook-deliveries/{id}/retry."""
+    (about 1 hour of backoff); replay it with POST /v1/webhook-deliveries/{id}/retry."""
     mine = await _endpoint_ids(db, ctx)
     if not mine:
         return []
-    q = select(Job).where(Job.kind == "deliver_webhook").order_by(Job.id.desc()).limit(DELIVERY_SCAN)
+    # Filtered in SQL on the indexed ref column: another tenant's volume can't push these out.
+    q = (select(Job).where(Job.kind == "deliver_webhook", Job.ref.in_(mine))
+         .order_by(Job.id.desc()).limit(limit))
     if status:
         q = q.where(Job.status == status)
-    out = [_delivery_out(j) for j in (await db.execute(q)).scalars() if j.payload.get("endpoint_id") in mine]
-    return out[:limit]
+    return [_delivery_out(j) for j in (await db.execute(q)).scalars()]
 
 
 @router.post("/webhook-deliveries/{delivery_id}/retry", status_code=202)

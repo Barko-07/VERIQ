@@ -54,7 +54,7 @@ async def emit(db: AsyncSession, s: VerificationSession, event_type: str) -> Non
         )
     ).scalars()
     for ep in endpoints:
-        jobs.enqueue(db, "deliver_webhook", {"endpoint_id": str(ep.id), "event": event})
+        jobs.enqueue(db, "deliver_webhook", {"endpoint_id": str(ep.id), "event": event}, ref=str(ep.id))
 
 
 async def deliver(db: AsyncSession, payload: dict) -> None:
